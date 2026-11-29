@@ -4,10 +4,51 @@ React + TypeScript movie discovery UI for the MFlix API in `Example-Blog-Backend
 
 ## Run locally
 
-1. Start the backend with `npm run dev` from its project directory. By default, it listens on port `5000`.
-2. Install frontend dependencies with `npm install`.
-3. Copy `.env.example` to `.env.local`; leave `VITE_API_BASE_URL` blank to use the Vite proxy, which forwards `/api` requests to `http://localhost:5000`.
-4. Start the frontend with `npm run dev`.
+The frontend does not connect to MongoDB directly. First choose **one** backend setup below. Both backend options use port `5000`, so don't run both at once.
+
+### Option A: Run the backend and MongoDB with Docker
+
+From the backend project directory, start the Compose stack:
+
+```powershell
+npm run docker:up
+```
+
+Check the services with `docker compose ps`. This starts the API and a local MongoDB container, and initializes 100 sample MFlix movies in `mflix_test`, all with poster URLs. Poster images are hosted externally, so an internet connection is needed to load them; unavailable images show a placeholder. The API is available at `http://localhost:5000`. You do not need to configure the backend `.env` file or run the backend's `npm run dev` for this option.
+
+If you already have a Docker volume from the earlier demo, run `npm run docker:reset` from the backend project directory once to replace its movies, comments, and users with the new fixture. This reset preserves the volume but discards changes in those collections.
+
+### Option B: Run the backend with MongoDB Atlas
+
+In the backend project directory:
+
+1. If you don't already have a `.env`, copy `.env.example` to `.env` (in PowerShell: `Copy-Item .env.example .env`).
+2. Set `MONGODB_URI` to your Atlas connection string, without a database name at the end. Set `DATABASE_SELECTION=/mflix_test`, and configure `JWT_SECRET`.
+3. In Atlas, allow connections from your development machine and ensure the database user has access to the selected database.
+4. Start the backend:
+
+```powershell
+npm run dev
+```
+
+The API connects to Atlas and listens at `http://localhost:5000`. If you want the bundled MFlix movies in Atlas, load the `sample_mflix` dataset into the same cluster, then use the backend's `POST /api/testreset/reset` endpoint to copy its movies, comments, and users into `mflix_test`. **This replaces those collections in `mflix_test`; use it only for disposable development data.**
+
+If Docker is running, stop its backend first with `npm run docker:down` from the backend project directory. Stopping the containers preserves the Docker database volume.
+
+### Start the frontend
+
+From this frontend project directory, install dependencies and prepare the local environment:
+
+```powershell
+npm install
+Copy-Item .env.example .env.local
+```
+
+Leave `VITE_API_BASE_URL` blank in `.env.local` to use the Vite proxy, which forwards `/api` requests to `http://localhost:5000`. Then start the frontend:
+
+```powershell
+npm run dev
+```
 
 If the backend is unreachable, the page displays the connection error and a retry action instead of sample data. Movie cards include search, genre filters, sorting, details, and a watchlist persisted in this browser's local storage. Signed-in accounts and guests have separate watchlists, so switching accounts does not show another profile's saved films. Select multiple genre pills to find films that match every selected genre; choose All films to clear the genre selection. The advanced-search panel supports title, plot, director, cast, content rating, movie type, year/runtime/IMDb/Metacritic/Rotten Tomatoes audience-score ranges, and sorting. Movie details show available Rotten Tomatoes audience and critic scores, ratings, and review counts. Search and sort criteria are sent to the backend and applied across the complete collection. Watchlist entries are loaded by their saved movie IDs and displayed 30 per page, without needing to fetch the rest of the catalog. The watchlist does not sync across browsers or devices.
 
