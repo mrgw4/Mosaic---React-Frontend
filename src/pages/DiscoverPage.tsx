@@ -248,6 +248,8 @@ function DiscoverPage() {
 
   useEffect(() => {
     function handleSessionExpired() {
+      setSelectedMovie(null)
+      setCommentPendingDeletion(null)
       setEditingCommentId('')
       setEditingCommentText('')
       setCommentError(sessionExpiredMessage)

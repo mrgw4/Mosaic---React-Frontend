@@ -737,7 +737,7 @@ describe('movie discovery integration', () => {
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
   })
 
-  it('clears an expired session and prompts the user to sign in again', async () => {
+  it('closes film details before opening login after the session expires', async () => {
     window.localStorage.setItem('mosaic.auth.v1', JSON.stringify(authSession))
     vi.stubGlobal('fetch', vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
       const url = new URL(String(input))
@@ -758,11 +758,13 @@ describe('movie discovery integration', () => {
     await user.click(within(dialog).getByRole('button', { name: 'Post comment' }))
 
     expect(await screen.findByRole('button', { name: 'Open login menu' })).toBeVisible()
-    expect(await within(dialog).findByRole('alert')).toHaveTextContent(
+    const accountMenu = screen.getByRole('region', { name: 'Account menu' })
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    expect(within(accountMenu).getByRole('alert')).toHaveTextContent(
       'Your session has expired or is no longer valid. Please sign in again.',
     )
     expect(window.localStorage.getItem('mosaic.auth.v1')).toBeNull()
-    expect(within(dialog).getByText(/Log in from the account menu/)).toBeVisible()
+    expect(within(accountMenu).getByLabelText('Email')).toBeVisible()
   })
 
   it('lets guests read movie comments but not post or delete comments', async () => {
@@ -875,7 +877,7 @@ describe('movie discovery integration', () => {
     )
   })
 
-  it('closes the comment editor and explains when its session token has expired', async () => {
+  it('closes film details before opening login when its session token has expired', async () => {
     window.localStorage.setItem('mosaic.auth.v1', JSON.stringify(authSession))
     const fetchMock = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
       const url = new URL(String(input))
@@ -905,12 +907,13 @@ describe('movie discovery integration', () => {
     await user.click(within(dialog).getByRole('button', { name: 'Edit comment by A Fan' }))
     await user.click(within(dialog).getByRole('button', { name: 'Save' }))
 
-    expect(await within(dialog).findByRole('alert')).toHaveTextContent(
+    expect(await screen.findByRole('button', { name: 'Open login menu' })).toBeVisible()
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    const accountMenu = screen.getByRole('region', { name: 'Account menu' })
+    expect(within(accountMenu).getByRole('alert')).toHaveTextContent(
       'Your session has expired or is no longer valid. Please sign in again.',
     )
-    expect(within(dialog).queryByLabelText('Edit comment by A Fan')).not.toBeInTheDocument()
-    expect(await screen.findByRole('button', { name: 'Open login menu' })).toBeVisible()
-    expect(within(screen.getByRole('region', { name: 'Account menu' })).getByRole('alert')).toBeVisible()
+    expect(within(accountMenu).getByLabelText('Email')).toBeVisible()
   })
 
   it('allows a signed-in user to delete their own comment only', async () => {
