@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   createComment,
   deleteComment,
+  getAllComments,
   getComments,
   getGenres,
   getMovie,
@@ -44,6 +45,7 @@ describe('auth API unit tests', () => {
           _id: 'movie-1',
           title: 'A Movie',
           year: 2000,
+          released: '1971-12-17T00:00:00.000Z',
           num_mflix_comments: 8,
           genres: ['Drama'],
           imdb: { rating: 7.5 },
@@ -91,7 +93,7 @@ describe('auth API unit tests', () => {
             criticRating: 7.8,
             criticNumReviews: 150,
           },
-          released: '',
+          released: '1971-12-17T00:00:00.000Z',
           posterUrl: 'poster.jpg',
         }],
         pagination: {
@@ -158,7 +160,7 @@ describe('auth API unit tests', () => {
           {
             id: 'alternate-movie',
             title: 42,
-            year: '0',
+            year: '2012è',
             genre: 'Drama, Mystery',
             rating: 6.5,
             runtime: '90',
@@ -198,6 +200,7 @@ describe('auth API unit tests', () => {
       expect(movies[1]).toMatchObject({
         id: 'alternate-movie',
         title: '42',
+        year: 2012,
         genres: ['Drama', 'Mystery'],
         directors: ['A Director'],
         director: 'A Director',
@@ -363,6 +366,26 @@ describe('auth API unit tests', () => {
       expect(new URL(String(fetchMock.mock.calls[0][0])).search).toContain(
         'movieId=movie-1&page=2&limit=20&userId=user-1',
       )
+    })
+
+    it('loads all movie comment pages for client-side author search', async () => {
+      const fetchMock = vi.fn<typeof fetch>()
+        .mockResolvedValueOnce(jsonResponse({
+          comments: [{ id: 'comment-1', name: 'Jane', text: 'First page.' }],
+          pagination: { page: 1, limit: 100, total: 101, pages: 2, hasNextPage: true, hasPrevPage: false },
+        }))
+        .mockResolvedValueOnce(jsonResponse({
+          comments: [{ id: 'comment-2', name: 'Alex', text: 'Second page.' }],
+          pagination: { page: 2, limit: 100, total: 101, pages: 2, hasNextPage: false, hasPrevPage: true },
+        }))
+      vi.stubGlobal('fetch', fetchMock)
+
+      await expect(getAllComments('movie-1')).resolves.toMatchObject([
+        { id: 'comment-1', name: 'Jane' },
+        { id: 'comment-2', name: 'Alex' },
+      ])
+      expect(fetchMock).toHaveBeenNthCalledWith(1, expect.stringContaining('movieId=movie-1&page=1&limit=100'), expect.anything())
+      expect(fetchMock).toHaveBeenNthCalledWith(2, expect.stringContaining('movieId=movie-1&page=2&limit=100'), expect.anything())
     })
 
     it('deletes a comment with the authenticated session', async () => {

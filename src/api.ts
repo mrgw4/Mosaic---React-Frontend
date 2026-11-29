@@ -177,6 +177,13 @@ function asOptionalNumber(value: unknown): number | null {
   return Number.isFinite(number) ? number : null
 }
 
+function asYear(value: unknown): number {
+  if (typeof value === 'number') return Number.isFinite(value) ? value : 0
+  if (typeof value !== 'string') return 0
+  const match = /^\s*(\d{4})/.exec(value)
+  return match ? Number(match[1]) : 0
+}
+
 function normalizeMovie(value: unknown, index: number): Movie {
   const movie = asRecord(value)
   const imdb = asRecord(movie.imdb)
@@ -189,7 +196,7 @@ function normalizeMovie(value: unknown, index: number): Movie {
     id: asString(movie._id ?? movie.id, `movie-${index}`),
     title: asString(movie.title, 'Untitled film'),
     commentCount: asOptionalNumber(movie.num_mflix_comments),
-    year: Number(movie.year) || 0,
+    year: asYear(movie.year),
     genres: asStringArray(movie.genres ?? movie.genre),
     rating: Number(imdb.rating ?? movie.rating ?? movie.vote_average) || 0,
     runtime: Number(movie.runtime) || 0,
@@ -230,7 +237,7 @@ export async function getMovies(query: MovieQuery = {}): Promise<MoviePage> {
   const params: Record<string, string> = {
     page: String(query.page ?? 1),
     limit: '30',
-    sort: query.sortByRating ? 'imdbRating' : 'year',
+    sort: query.sortByRating === false ? 'year' : 'imdbRating',
     order: 'desc',
   }
   const search = query.search?.trim()
@@ -249,7 +256,7 @@ export async function getMovies(query: MovieQuery = {}): Promise<MoviePage> {
     if (value !== undefined) params[key] = String(value)
   }
   if (query.sort) params.sort = query.sort
-  else params.sort = query.sortByRating ? 'imdbRating' : 'year'
+  else params.sort = query.sortByRating === false ? 'year' : 'imdbRating'
   if (query.order) params.order = query.order
   else params.order = 'desc'
 
@@ -319,6 +326,18 @@ export async function getComments(
       hasPrevPage: typeof pagination.hasPrevPage === 'boolean' ? pagination.hasPrevPage : false,
     },
   }
+}
+
+export async function getAllComments(movieId: string): Promise<MovieComment[]> {
+  const firstPage = await getComments(movieId, 1, 100)
+  const comments = [...firstPage.comments]
+
+  for (let page = 2; page <= firstPage.pagination.pages; page += 1) {
+    const result = await getComments(movieId, page, 100)
+    comments.push(...result.comments)
+  }
+
+  return comments
 }
 
 export async function getOwnedCommentIds(movieId: string, userId: string): Promise<Set<string>> {

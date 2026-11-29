@@ -19,6 +19,7 @@ import {
 import {
   createComment,
   deleteComment,
+  getAllComments,
   getComments,
   getOwnedCommentIds,
   getMovie,
@@ -54,6 +55,24 @@ const emptyCommentPagination: MovieCommentPage['pagination'] = {
 }
 const moviesPerPage = 30
 const commentsPerPage = 20
+
+function paginateComments(comments: MovieComment[], page: number): MovieCommentPage {
+  const total = comments.length
+  const pages = Math.ceil(total / commentsPerPage)
+  const currentPage = Math.min(page, Math.max(pages, 1))
+
+  return {
+    comments: comments.slice((currentPage - 1) * commentsPerPage, currentPage * commentsPerPage),
+    pagination: {
+      page: currentPage,
+      limit: commentsPerPage,
+      total,
+      pages,
+      hasNextPage: currentPage < pages,
+      hasPrevPage: currentPage > 1,
+    },
+  }
+}
 type AdvancedSearchDraft = {
   [Field in Exclude<keyof AdvancedMovieFilters, 'sort' | 'order'>]: string
 }
@@ -79,7 +98,7 @@ const emptyAdvancedSearch: AdvancedSearchDraft = {
 }
 
 const movieSortOptions: { value: MovieSort; label: string }[] = [
-  { value: 'year', label: 'Newest year' },
+  { value: 'year', label: 'Year of release' },
   { value: 'imdbRating', label: 'Top rated' },
   { value: 'title', label: 'Title' },
   { value: 'runtime', label: 'Runtime' },
@@ -155,8 +174,10 @@ function getMovieSortValue(
       return movie.runtime
     case 'metacritic':
       return movie.metacritic
-    case 'released':
-      return Date.parse(movie.released) || movie.year
+    case 'released': {
+      const releaseDate = Date.parse(movie.released)
+      return Number.isFinite(releaseDate) ? releaseDate : null
+    }
     case 'imdbRating':
       return movie.rating
     case 'tomatoesMeter':
@@ -167,6 +188,23 @@ function getMovieSortValue(
     default:
       return movie.year
   }
+}
+
+function hasMovieDetails(movie: Movie): boolean {
+  const hasTomatoes = Object.values(movie.tomatoes).some((value) => value !== null)
+  const hasDirector = Boolean(movie.director) || movie.directors.length > 0
+  return Boolean(movie.released) && hasTomatoes && hasDirector
+}
+
+function formatReleaseDate(released: string): string {
+  const date = new Date(released)
+  if (!released || Number.isNaN(date.getTime())) return ''
+  return date.toLocaleDateString('en-US', {
+    year: 'numeric',
+    month: 'short',
+    day: 'numeric',
+    timeZone: 'UTC',
+  })
 }
 
 function sortWatchlistMovies(movies: Movie[], filters: AdvancedMovieFilters, sortByRating: boolean) {
@@ -198,9 +236,13 @@ function DiscoverPage() {
   const [loadError, setLoadError] = useState('')
   const [reloadKey, setReloadKey] = useState(0)
   const [selectedMovie, setSelectedMovie] = useState<Movie | null>(null)
+  const [movieDetailsLoading, setMovieDetailsLoading] = useState(false)
+  const [movieDetailsError, setMovieDetailsError] = useState('')
   const [comments, setComments] = useState<MovieComment[]>([])
   const [commentPagination, setCommentPagination] = useState(emptyCommentPagination)
   const [commentPage, setCommentPage] = useState(1)
+  const [commentAuthorSearch, setCommentAuthorSearch] = useState('')
+  const [debouncedCommentAuthorSearch, setDebouncedCommentAuthorSearch] = useState('')
   const [ownedCommentIds, setOwnedCommentIds] = useState<Set<string>>(() => new Set())
   const [commentText, setCommentText] = useState('')
   const [commentError, setCommentError] = useState('')
@@ -231,6 +273,7 @@ function DiscoverPage() {
     toggleSaved,
   } = useAppShell()
   const watchlistMovieCache = useRef(new Map<string, Movie>())
+  const commentsSearchCache = useRef(new Map<string, MovieComment[]>())
   const advancedFiltersKey = JSON.stringify(advancedFilters)
   const activeGenresKey = JSON.stringify(activeGenres)
   const previousFilters = useRef({
@@ -241,8 +284,14 @@ function DiscoverPage() {
     advancedFiltersKey,
   })
   const savedMoviesKey = showWatchlist ? savedMovies.join('\u001f') : ''
-  const commentsRequestKey = selectedMovie
-    ? `${selectedMovie.id}:${commentPage}:${authSession?.user.id ?? 'guest'}`
+  const selectedMovieId = selectedMovie?.id ?? ''
+  const commentsRequestKey = selectedMovieId
+    ? JSON.stringify([
+      selectedMovieId,
+      commentPage,
+      authSession?.user.id ?? 'guest',
+      debouncedCommentAuthorSearch,
+    ])
     : ''
   const commentsLoading = Boolean(selectedMovie && loadedCommentsKey !== commentsRequestKey)
 
@@ -260,9 +309,48 @@ function DiscoverPage() {
   }, [])
 
   useEffect(() => {
+    if (
+      !selectedMovie
+      || hasMovieDetails(selectedMovie)
+      || watchlistMovieCache.current.has(selectedMovie.id)
+    ) return
+
+    let active = true
+    setMovieDetailsLoading(true)
+    setMovieDetailsError('')
+
+    getMovie(selectedMovie.id).then((movie) => {
+      if (!active) return
+      watchlistMovieCache.current.set(movie.id, movie)
+      setMovies((current) => current.map((listedMovie) =>
+        listedMovie.id === movie.id ? { ...listedMovie, ...movie } : listedMovie,
+      ))
+      setSelectedMovie(movie)
+    }).catch((error: unknown) => {
+      if (active) {
+        setMovieDetailsError(
+          error instanceof Error ? error.message : 'Could not load full movie details.',
+        )
+      }
+    }).finally(() => {
+      if (active) setMovieDetailsLoading(false)
+    })
+
+    return () => { active = false }
+  }, [selectedMovie])
+
+  useEffect(() => {
     const timeout = window.setTimeout(() => setDebouncedSearch(search.trim()), 300)
     return () => window.clearTimeout(timeout)
   }, [search])
+
+  useEffect(() => {
+    const timeout = window.setTimeout(() => {
+      setDebouncedCommentAuthorSearch(commentAuthorSearch.trim())
+      setCommentPage(1)
+    }, 300)
+    return () => window.clearTimeout(timeout)
+  }, [commentAuthorSearch])
 
   useEffect(() => {
     let active = true
@@ -358,13 +446,29 @@ function DiscoverPage() {
   ])
 
   useEffect(() => {
-    if (!selectedMovie) return
+    if (!selectedMovieId) return
     let active = true
     const loadComments = async () => {
       try {
+        const commentsPromise = debouncedCommentAuthorSearch
+          ? (async () => {
+            let allComments = commentsSearchCache.current.get(selectedMovieId)
+            if (!allComments) {
+              allComments = await getAllComments(selectedMovieId)
+              if (active) commentsSearchCache.current.set(selectedMovieId, allComments)
+            }
+            const searchTerm = debouncedCommentAuthorSearch.toLocaleLowerCase()
+            return paginateComments(
+              allComments.filter((comment) =>
+                comment.name.toLocaleLowerCase().includes(searchTerm),
+              ),
+              commentPage,
+            )
+          })()
+          : getComments(selectedMovieId, commentPage, commentsPerPage)
         const [result, ownedIds] = await Promise.all([
-          getComments(selectedMovie.id, commentPage, commentsPerPage),
-          authSession ? getOwnedCommentIds(selectedMovie.id, authSession.user.id) : Promise.resolve(new Set<string>()),
+          commentsPromise,
+          authSession ? getOwnedCommentIds(selectedMovieId, authSession.user.id) : Promise.resolve(new Set<string>()),
         ])
         if (active) {
           setComments(result.comments)
@@ -384,7 +488,7 @@ function DiscoverPage() {
     return () => {
       active = false
     }
-  }, [selectedMovie, commentPage, authSession, commentsRequestKey])
+  }, [selectedMovieId, commentPage, authSession, commentsRequestKey, debouncedCommentAuthorSearch])
 
   const filteredMovies = movies
   const featuredMovie = movies[0]
@@ -422,7 +526,12 @@ function DiscoverPage() {
     setComments([])
     setCommentError('')
     setCommentsLoadError('')
+    setMovieDetailsLoading(false)
+    setMovieDetailsError('')
     setCommentPage(1)
+    setCommentAuthorSearch('')
+    setDebouncedCommentAuthorSearch('')
+    commentsSearchCache.current.delete(movie.id)
     setSelectedMovie(movie)
   }
 
@@ -490,21 +599,29 @@ function DiscoverPage() {
         movieId: selectedMovie.id,
         text: commentText.trim(),
       }, authSession.token)
-      if (commentPage === 1) setComments((current) => [created, ...current].slice(0, commentsPerPage))
-      else setCommentPage(1)
-      setCommentPagination((current) => ({
-        ...current,
-        page: 1,
-        total: current.total + 1,
-        pages: Math.ceil((current.total + 1) / commentsPerPage),
-        hasNextPage: current.total + 1 > commentsPerPage,
-        hasPrevPage: false,
-      }))
+      commentsSearchCache.current.delete(selectedMovie.id)
       setMovies((current) => current.map((movie) => movie.id === selectedMovie.id
         ? { ...movie, commentCount: (movie.commentCount ?? commentPagination.total) + 1 }
         : movie))
       setOwnedCommentIds((current) => new Set(current).add(created.id))
       setCommentText('')
+      const authorFilter = debouncedCommentAuthorSearch.toLocaleLowerCase()
+      if (authorFilter && !created.name.toLocaleLowerCase().includes(authorFilter)) {
+        setCommentAuthorSearch('')
+        setDebouncedCommentAuthorSearch('')
+        setCommentPage(1)
+      } else {
+        if (commentPage === 1) setComments((current) => [created, ...current].slice(0, commentsPerPage))
+        else setCommentPage(1)
+        setCommentPagination((current) => ({
+          ...current,
+          page: 1,
+          total: current.total + 1,
+          pages: Math.ceil((current.total + 1) / commentsPerPage),
+          hasNextPage: current.total + 1 > commentsPerPage,
+          hasPrevPage: false,
+        }))
+      }
     } catch (error) {
       setCommentError(error instanceof Error ? error.message : 'Could not post your comment.')
     } finally {
@@ -518,6 +635,7 @@ function DiscoverPage() {
     setCommentError('')
     try {
       await deleteComment(commentId, authSession.token)
+      commentsSearchCache.current.delete(selectedMovie.id)
       setComments((current) => current.filter((comment) => comment.id !== commentId))
       setOwnedCommentIds((current) => {
         const next = new Set(current)
@@ -557,6 +675,7 @@ function DiscoverPage() {
     setCommentError('')
     try {
       const updated = await updateComment(commentId, editingCommentText.trim(), authSession.token)
+      if (selectedMovie) commentsSearchCache.current.delete(selectedMovie.id)
       setComments((current) => current.map((comment) => comment.id === commentId
         ? { ...comment, ...updated, id: comment.id }
         : comment))
@@ -974,6 +1093,9 @@ function DiscoverPage() {
           <div className="movie-grid">
             {filteredMovies.map((movie, index) => {
               const isSaved = savedMovies.includes(movie.id)
+              const yearOrReleaseDate = selectedSort === 'released'
+                ? formatReleaseDate(movie.released) || '—'
+                : movie.year || '—'
 
               return (
                 <article
@@ -1050,17 +1172,9 @@ function DiscoverPage() {
                       </button>
                     </div>
                     <div className="movie-subline">
-                      <span>{movie.year || '—'}</span>
+                      <span>{yearOrReleaseDate}</span>
                       <i />
                       {movie.genres.slice(0, 2).join(' · ')}
-                      {movie.tomatoes.viewerMeter !== null && (
-                        <>
-                          <i />
-                          <span className="tomatoes-score" aria-label={`Rotten Tomatoes audience score ${movie.tomatoes.viewerMeter}%`}>
-                            RT {movie.tomatoes.viewerMeter}%
-                          </span>
-                        </>
-                      )}
                     </div>
                   </div>
                 </article>
@@ -1177,12 +1291,18 @@ function DiscoverPage() {
 
           <div className="detail-body">
             <div className="detail-description">
+              {movieDetailsLoading && <p className="detail-load-status" role="status">Loading full movie details…</p>}
+              {movieDetailsError && <p className="detail-load-error" role="alert">Could not load full movie details: {movieDetailsError}</p>}
               <div className="detail-section-label">THE STORY</div>
               <p>{selectedMovie.plot || 'No synopsis is available for this film yet.'}</p>
               <div className="film-facts">
                 <div>
                   <span>DIRECTOR</span>
                   <strong>{selectedMovie.director || 'Not listed'}</strong>
+                </div>
+                <div>
+                  <span>RELEASE DATE</span>
+                  <strong>{formatReleaseDate(selectedMovie.released) || 'Not listed'}</strong>
                 </div>
                 <div>
                   <span>GENRE</span>
@@ -1266,6 +1386,23 @@ function DiscoverPage() {
               )}
               {commentError && <p className="comment-error" role="alert">{commentError}</p>}
 
+              <label className="comment-author-search">
+                <Search aria-hidden="true" size={14} />
+                <span>Search comments by user</span>
+                <input
+                  aria-label="Search comments by user"
+                  maxLength={50}
+                  onChange={(event) => {
+                    setCommentAuthorSearch(event.target.value)
+                    setCommentPendingDeletion(null)
+                    setEditingCommentId('')
+                    setEditingCommentText('')
+                  }}
+                  placeholder="Name"
+                  type="search"
+                  value={commentAuthorSearch}
+                />
+              </label>
               {!commentsLoading && commentsLoadError && <p className="comment-error" role="alert">Could not load comments: {commentsLoadError}</p>}
               <div aria-label="Movie comments" aria-live="polite" className="comment-list">
                 {commentsLoading ? (
@@ -1355,8 +1492,9 @@ function DiscoverPage() {
                   })
                 ) : (
                   <div className="no-comments">
-                    <Heart size={17} />
-                    Be the first to leave a thought.
+                    {debouncedCommentAuthorSearch
+                      ? `No comments by ${debouncedCommentAuthorSearch} found.`
+                      : <><Heart size={17} />Be the first to leave a thought.</>}
                   </div>
                 )}
               </div>

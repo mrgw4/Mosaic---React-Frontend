@@ -10,6 +10,7 @@ const movieResponse = {
     title: 'The Quiet Between',
     num_mflix_comments: 3,
     year: 2025,
+    released: '2025-01-01T00:00:00.000Z',
     genres: ['Drama', 'Mystery'],
     imdb: { rating: 8.7 },
     tomatoes: {
@@ -87,12 +88,57 @@ describe('movie discovery integration', () => {
     render(<App />)
 
     expect(await screen.findByRole('button', { name: 'The Quiet Between' })).toBeVisible()
-    expect(screen.getByText('RT 92%')).toBeVisible()
+    expect(screen.queryByText('RT 92%')).not.toBeInTheDocument()
+    const movieSubline = document.querySelector('.movie-subline')
+    expect(movieSubline).toHaveTextContent('2025')
+    expect(movieSubline).toHaveTextContent('Drama · Mystery')
     expect(await screen.findByLabelText('3 comments for The Quiet Between')).toBeVisible()
     expect(screen.getAllByRole('button', { name: 'Documentary' }).length).toBeGreaterThan(0)
     expect(screen.getByText('Connected to your collection')).toBeInTheDocument()
     expect(fetch).toHaveBeenCalledWith(expect.stringContaining('/api/movies?'), expect.objectContaining({}))
+    expect(fetch).toHaveBeenCalledWith(
+      expect.stringMatching(/[?&]sort=imdbRating/),
+      expect.objectContaining({}),
+    )
     expect(fetch).toHaveBeenCalledWith(expect.stringContaining('/api/movies/genres'), expect.objectContaining({}))
+    expect(fetch).not.toHaveBeenCalledWith(expect.stringContaining('/api/movies/movie-123'), expect.objectContaining({}))
+  })
+
+  it('loads missing movie details only when opening a movie', async () => {
+    const fetchMock = vi.fn().mockImplementation(async (input: string | URL | Request) => {
+      const url = new URL(String(input))
+      if (url.pathname.endsWith('/genres')) return { ok: true, json: async () => genresResponse }
+      if (url.pathname === '/api/movies') {
+        return {
+          ok: true,
+          json: async () => ({
+            ...movieResponse,
+            data: [{ ...movieResponse.data[0], released: undefined, tomatoes: undefined }],
+          }),
+        }
+      }
+      if (url.pathname === '/api/movies/movie-123') {
+        return { ok: true, json: async () => movieResponse.data[0] }
+      }
+      return {
+        ok: true,
+        json: async () => ({
+          comments: [],
+          pagination: { page: 1, limit: 20, total: 0, pages: 0, hasNextPage: false, hasPrevPage: false },
+        }),
+      }
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    const user = userEvent.setup()
+    render(<App />)
+
+    await user.click(await screen.findByRole('button', { name: 'View The Quiet Between' }))
+    const dialog = await screen.findByRole('dialog')
+    expect(await within(dialog).findByText('Mara Ellison')).toBeVisible()
+    expect(within(dialog).getByText('Jan 1, 2025')).toBeVisible()
+    expect(within(dialog).getByText('92%')).toBeVisible()
+    expect(fetchMock).toHaveBeenCalledTimes(4)
+    expect(fetchMock).toHaveBeenCalledWith(expect.stringContaining('/api/movies/movie-123'), expect.objectContaining({}))
   })
 
   it('uses the movie comment total without making a separate count request', async () => {
@@ -187,8 +233,9 @@ describe('movie discovery integration', () => {
 
     const sortSelect = await screen.findByRole('combobox', { name: 'Sort films' })
     const sortOrderSelect = screen.getByRole('combobox', { name: 'Sort direction' })
-    expect(sortSelect).toHaveValue('year')
-    expect(sortOrderSelect).toHaveDisplayValue('Newest year first')
+    expect(sortSelect).toHaveValue('imdbRating')
+    expect(sortSelect).toHaveDisplayValue('Top rated')
+    expect(sortOrderSelect).toHaveDisplayValue('Highest rated first')
 
     await user.selectOptions(sortSelect, 'imdbRating')
 
@@ -208,6 +255,11 @@ describe('movie discovery integration', () => {
       expect.stringMatching(/[?&]sort=year/),
       expect.objectContaining({}),
     )
+
+    await user.selectOptions(sortSelect, 'released')
+    expect(sortOrderSelect).toHaveDisplayValue('Newest release first')
+    await user.selectOptions(sortOrderSelect, 'asc')
+    expect(sortOrderSelect).toHaveDisplayValue('Oldest release first')
   })
 
   it('applies advanced movie criteria to backend search requests', async () => {
@@ -218,6 +270,7 @@ describe('movie discovery integration', () => {
         json: async () => url.pathname.endsWith('/genres') ? genresResponse : movieResponse,
       }
     })
+
     vi.stubGlobal('fetch', fetchMock)
     const user = userEvent.setup()
 
@@ -261,6 +314,20 @@ describe('movie discovery integration', () => {
       expect(sortedRequest?.searchParams.get('order')).toBe('asc')
     })
     expect(sortSelect).toHaveValue('year')
+  })
+
+  it('shows release dates instead of years on cards when sorted by release date', async () => {
+    const user = userEvent.setup()
+    render(<App />)
+
+    await screen.findByRole('button', { name: 'The Quiet Between' })
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Sort films' }), 'released')
+
+    const movieSubline = document.querySelector('.movie-subline')
+    expect(movieSubline).toHaveTextContent('Jan 1, 2025')
+    expect(movieSubline).toHaveTextContent('Drama · Mystery')
+    expect(movieSubline).not.toHaveTextContent('RT')
+    expect(movieSubline).not.toHaveTextContent('Directed by')
   })
 
   it('prevents advanced searches with an inverted year range', async () => {
@@ -677,9 +744,20 @@ describe('movie discovery integration', () => {
         expect(document.querySelector('.movie-title')?.textContent).toBe('Zulu')
       } else if (sort === 'tomatoesRating') {
         expect(document.querySelector('.movie-title')?.textContent).toBe('Alpha')
+      } else if (sort === 'released') {
+        expect(document.querySelector('.movie-title')?.textContent).toBe('Zulu')
       }
     }
-    expect(document.querySelector('.movie-title')?.textContent).toBe('Alpha')
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Sort films' }), 'released')
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Sort direction' }), 'desc')
+    await waitFor(() => {
+      expect(Array.from(document.querySelectorAll('.movie-title')).map((button) => button.textContent)).toEqual([
+        'Beta',
+        'Zulu',
+        'Alpha',
+      ])
+    })
+    expect(document.querySelector('.movie-title')?.textContent).toBe('Beta')
 
     const sortSelect = screen.getByRole('combobox', { name: 'Sort films' })
     const sortOrderSelect = screen.getByRole('combobox', { name: 'Sort direction' })
@@ -828,6 +906,70 @@ describe('movie discovery integration', () => {
     expect(await within(dialog).findByText('Second page comment')).toBeVisible()
     expect(within(dialog).queryByText('First page comment 1')).not.toBeInTheDocument()
     expect(within(dialog).getByText('Page 2 of 2')).toBeVisible()
+  })
+
+  it('searches comments by author and resets to the first matching page', async () => {
+    const firstPage = Array.from({ length: 20 }, (_, index) => ({
+      id: `page-one-${index}`,
+      name: 'Viewer',
+      text: `First page comment ${index + 1}`,
+    }))
+    const fetchMock = vi.fn(async (input: string | URL | Request) => {
+      const url = new URL(String(input))
+      if (url.pathname.endsWith('/genres')) return { ok: true, json: async () => genresResponse }
+      if (url.pathname === '/api/movies') return { ok: true, json: async () => movieResponse }
+      if (url.pathname === '/api/comments') {
+        if (url.searchParams.get('limit') === '100') {
+          const matchingComments = Array.from({ length: 21 }, (_, index) => ({
+            id: `matching-${index + 1}`,
+            name: 'Alex Viewer',
+            text: index === 0 ? 'Matching comment.' : `Matching comment ${index + 1}.`,
+          }))
+          return {
+            ok: true,
+            json: async () => ({
+              comments: [...firstPage, { id: 'page-two', name: 'Lee', text: 'Second page comment.' }, ...matchingComments],
+              pagination: { page: 1, limit: 100, total: 42, pages: 1, hasNextPage: false, hasPrevPage: false },
+            }),
+          }
+        }
+        return {
+          ok: true,
+          json: async () => url.searchParams.get('page') === '2'
+              ? {
+                comments: [{ id: 'page-two', name: 'Lee', text: 'Second page comment.' }],
+                pagination: { page: 2, limit: 20, total: 22, pages: 2, hasNextPage: false, hasPrevPage: true },
+              }
+              : {
+                comments: firstPage,
+                pagination: { page: 1, limit: 20, total: 22, pages: 2, hasNextPage: true, hasPrevPage: false },
+              },
+        }
+      }
+      return { ok: true, json: async () => movieResponse.data[0] }
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    const user = userEvent.setup()
+    render(<App />)
+
+    await user.click(await screen.findByRole('button', { name: 'View The Quiet Between' }))
+    const dialog = await screen.findByRole('dialog')
+    expect(await within(dialog).findByText('First page comment 1')).toBeVisible()
+    await user.click(within(dialog).getByRole('button', { name: 'Next' }))
+    expect(await within(dialog).findByText('Second page comment.')).toBeVisible()
+
+    await user.type(within(dialog).getByRole('searchbox', { name: 'Search comments by user' }), 'Alex')
+    expect(await within(dialog).findByText('Matching comment.')).toBeVisible()
+    expect(within(dialog).queryByText('Second page comment.')).not.toBeInTheDocument()
+    expect(fetchMock).toHaveBeenCalledWith(
+      expect.stringContaining('movieId=movie-123&page=1&limit=100'),
+      expect.objectContaining({}),
+    )
+    expect(String(fetchMock.mock.calls[fetchMock.mock.calls.length - 1][0])).not.toContain('author=')
+    expect(within(dialog).getByText('Page 1 of 2')).toBeVisible()
+    await user.click(within(dialog).getByRole('button', { name: 'Next' }))
+    expect(await within(dialog).findByText('Matching comment 21.')).toBeVisible()
+    expect(fetchMock.mock.calls.filter(([input]) => new URL(String(input)).searchParams.get('limit') === '100')).toHaveLength(1)
   })
 
   it('allows a signed-in user to edit their own comment only', async () => {
@@ -1220,7 +1362,7 @@ describe('movie discovery integration', () => {
     await user.click(await screen.findByRole('button', { name: 'View Untitled Test' }))
     const dialog = await screen.findByRole('dialog')
     expect(within(dialog).getByText('No synopsis is available for this film yet.')).toBeVisible()
-    expect(within(dialog).getAllByText('Not listed')).toHaveLength(3)
+    expect(within(dialog).getAllByText('Not listed')).toHaveLength(4)
     expect(within(dialog).getByText('Feature film')).toBeVisible()
     await user.type(within(dialog).getByLabelText('Your comment'), 'A thought')
     await user.click(within(dialog).getByRole('button', { name: 'Post comment' }))
