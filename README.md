@@ -1,148 +1,223 @@
-# Mosaic movie frontend
+# Mosaic – React Frontend
 
-React + TypeScript movie discovery UI for the MFlix API in `Example-Blog-Backend-NodeJS-`. The app fetches its catalog from the backend; it does not use seeded frontend movies. Keep MongoDB credentials on the server.
+Mosaic is a movie discovery and review application built with React and TypeScript. It provides an interactive interface for exploring the MFlix movie collection, with advanced search and filtering, personalised watchlists, user authentication, and movie discussions.
 
-## Run locally
+The frontend communicates with a separate REST API provided by the MFlix backend. Database access, authentication, and authorisation are handled server-side.
 
-The frontend does not connect to MongoDB directly. First choose **one** backend setup below. Both backend options use port `5000`, so don't run both at once.
+## Features
 
-### Option A: Run the backend and MongoDB with Docker
+- **Movie discovery:** Browse a paginated movie catalogue with search, genre filtering, and sorting.
+- **Advanced search:** Filter movies by title, plot, director, cast, content rating, movie type, release year, runtime, and review scores.
+- **Movie details:** Explore movie information, including IMDb ratings, Rotten Tomatoes audience and critic scores, and review counts.
+- **Personal watchlists:** Save movies to a watchlist, with separate lists for guest users and authenticated accounts.
+- **User authentication:** Register accounts and log in to access account-specific functionality.
+- **Movie discussions:** Read and submit comments. Authenticated users can edit and delete their own comments.
+- **Server-side filtering:** Search, filtering, sorting, and pagination are applied across the complete movie collection rather than only the currently displayed page.
+- **Persistent preferences:** Watchlists are saved in browser local storage and restored between sessions.
 
-From the backend project directory, start the Compose stack:
+## Technology Stack
+
+| Area | Technologies |
+|---|---|
+| Frontend | React, TypeScript |
+| Build tooling | Vite |
+| Styling | CSS / SCSS |
+| Unit and integration testing | Vitest, React Testing Library |
+| Browser testing | Cypress |
+| Backend | Node.js, Express, TypeScript |
+| Database | MongoDB |
+
+## Getting Started
+
+The frontend requires the MFlix backend to be running. The backend provides the REST API and handles all database connections; the frontend never connects directly to MongoDB.
+
+There are two ways to run the backend locally.
+
+### 1. Start the backend
+
+#### Option A: Docker (Recommended)
+
+The backend includes a Docker Compose configuration that starts the API and a local MongoDB instance, with sample movie data initialised automatically.
+
+From the backend project directory, run:
 
 ```powershell
 npm run docker:up
 ```
 
-Check the services with `docker compose ps`. This starts the API and a local MongoDB container, and initializes 100 sample MFlix movies in `mflix_test`, all with poster URLs. Poster images are hosted externally, so an internet connection is needed to load them; unavailable images show a placeholder. The API is available at `http://localhost:5000`. You do not need to configure the backend `.env` file or run the backend's `npm run dev` for this option.
+This starts both services and initialises 100 sample MFlix movies in the `mflix_test` database.
 
-If you already have a Docker volume from the earlier demo, run `npm run docker:reset` from the backend project directory once to replace its movies, comments, and users with the new fixture. This reset preserves the volume but discards changes in those collections.
-
-### Option B: Run the backend with MongoDB Atlas
-
-In the backend project directory:
-
-1. If you don't already have a `.env`, copy `.env.example` to `.env` (in PowerShell: `Copy-Item .env.example .env`).
-2. Set `MONGODB_URI` to your Atlas connection string, without a database name at the end. Set `DATABASE_SELECTION=/mflix_test`, and configure `JWT_SECRET`.
-3. In Atlas, allow connections from your development machine and ensure the database user has access to the selected database.
-4. Start the backend:
+Verify the services are running with:
 
 ```powershell
-npm run dev
+docker compose ps
 ```
 
-The API connects to Atlas and listens at `http://localhost:5000`. If you want the bundled MFlix movies in Atlas, load the `sample_mflix` dataset into the same cluster, then use the backend's `POST /api/testreset/reset` endpoint to copy its movies, comments, and users into `mflix_test`. **This replaces those collections in `mflix_test`; use it only for disposable development data.**
+The API will be available at `http://localhost:5000`.
 
-If Docker is running, stop its backend first with `npm run docker:down` from the backend project directory. Stopping the containers preserves the Docker database volume.
+No manual MongoDB configuration or backend `.env` file is required for this option.
 
-### Start the frontend
+**Existing Docker installations:** If you have a volume from an earlier version of the demo, run `npm run docker:reset` from the backend project directory to replace its movies, comments, and users with the updated sample data. This preserves the volume but discards existing changes in those collections.
 
-From this frontend project directory, install dependencies and prepare the local environment:
+#### Option B: MongoDB Atlas
+
+Alternatively, the backend can connect to an existing MongoDB Atlas cluster.
+
+From the backend project directory:
+
+1. Copy `.env.example` to `.env` if you haven't already:
+
+   ```powershell
+   Copy-Item .env.example .env
+   ```
+
+2. Configure the following environment variables:
+
+   - `MONGODB_URI`: Your MongoDB Atlas connection string, without a database name at the end.
+   - `DATABASE_SELECTION=/mflix_test`
+   - `JWT_SECRET`: A secret used for authentication tokens.
+
+3. In MongoDB Atlas, allow connections from your development machine and ensure your database user has the necessary permissions.
+
+4. Start the backend:
+
+   ```bash
+   npm run dev
+   ```
+
+The API will be available at `http://localhost:5000`.
+
+To populate the development database with sample data, load the `sample_mflix` dataset into your Atlas cluster and use the backend's `POST /api/testreset/reset` endpoint.
+
+**Warning:** This reset operation replaces the movies, comments, and users in `mflix_test`. Only use it with disposable development data.
+
+If switching from Docker to Atlas, stop the Docker services first:
+
+```powershell
+npm run docker:down
+```
+
+This stops the containers without deleting the persistent database volume.
+
+### 2. Install and run the frontend
+
+From the Mosaic project directory, install dependencies and create the local environment configuration:
 
 ```powershell
 npm install
 Copy-Item .env.example .env.local
 ```
 
-Leave `VITE_API_BASE_URL` blank in `.env.local` to use the Vite proxy, which forwards `/api` requests to `http://localhost:5000`. Then start the frontend:
+Leave `VITE_API_BASE_URL` blank in `.env.local` to use the Vite development proxy, which forwards `/api` requests to `http://localhost:5000`.
 
-```powershell
+Start the development server:
+
+```bash
 npm run dev
 ```
 
-If the backend is unreachable, the page displays the connection error and a retry action instead of sample data. Movie cards include search, genre filters, sorting, details, and a watchlist persisted in this browser's local storage. Signed-in accounts and guests have separate watchlists, so switching accounts does not show another profile's saved films. Select multiple genre pills to find films that match every selected genre; choose All films to clear the genre selection. The advanced-search panel supports title, plot, director, cast, content rating, movie type, year/runtime/IMDb/Metacritic/Rotten Tomatoes audience-score ranges, and sorting. Movie details show available Rotten Tomatoes audience and critic scores, ratings, and review counts. Search and sort criteria are sent to the backend and applied across the complete collection. Watchlist entries are loaded by their saved movie IDs and displayed 30 per page, without needing to fetch the rest of the catalog. The watchlist does not sync across browsers or devices.
+Vite will provide a local URL for accessing the application.
 
-## API contract
+If the backend is unavailable, the application displays a connection error and retry option rather than falling back to sample frontend data.
 
-By default the frontend calls paginated `GET /api/movies?page=<page>&limit=30`, `GET /api/movies/genres`, and `GET /api/comments?movieId=<id>&page=1&limit=20`. Search, genre, and sort filters are sent to the backend so they apply to the complete collection, not just the current page. Configure the route paths with `VITE_MOVIES_ENDPOINT` and `VITE_COMMENTS_ENDPOINT` if your backend differs. Account registration and login use `POST /api/users` and `POST /api/users/login`; configure `VITE_USERS_ENDPOINT` if the users route differs. Registration sends the username as the backend's `name` field and requires an email and matching password entries. For a deployed frontend, set `VITE_API_BASE_URL` to the API origin and configure the backend to allow that origin; the Vite proxy is for local development only.
+## Configuration and API Integration
 
-The backend returns paginated movies in `data`; the adapter maps MFlix fields such as `_id`, `imdb.rating`, `fullplot`, `genres`, `directors`, `cast`, and `poster` to the UI model. Genre filters are populated from the backend's distinct genre list, rather than a hard-coded subset. Text search matches titles, directors, and genres across the full collection; advanced field filters, numeric ranges, pagination, genre filtering, and sorting are also handled by the backend. Comments are publicly readable and fetched with `movieId` plus pagination parameters. Only signed-in users can post comments; the backend assigns their account name and verifies the session. Signed-in users can edit or delete their own comments, with author checks enforced by the backend. When a protected request is rejected with HTTP 401, the frontend clears the saved sign-in and prompts the user to log in again. The comment list is scrollable and paginates when it exceeds 20 entries.
+The frontend communicates with the backend through a configurable REST API.
 
-The backend's default port is `5000`. When using a direct API origin instead of the local Vite proxy, the backend must enable CORS for the frontend origin.
+### Environment variables
 
-## Validation
+| Variable | Description |
+|---|---|
+| `VITE_API_BASE_URL` | API origin. Leave blank to use the local Vite proxy. |
+| `VITE_MOVIES_ENDPOINT` | Movie catalogue endpoint. |
+| `VITE_COMMENTS_ENDPOINT` | Movie comments endpoint. |
+| `VITE_USERS_ENDPOINT` | User registration and authentication endpoint. |
 
-- `npm run build`
-- `npm run lint`
-- `npm test`
+The backend defaults to port `5000`. For deployed environments, configure `VITE_API_BASE_URL` with the API origin and enable CORS on the backend for the frontend origin. The Vite proxy is intended for local development only.
 
-Unit and integration tests use Vitest and React Testing Library. Run them in watch mode with `npm run test:watch`.
-Run `npm test -- --coverage` to generate a coverage report; the suite enforces at least 98% branch coverage.
+### API endpoints
 
-Test suites are grouped by feature: `src/testing/api.test.ts` covers authentication API requests and responses, `src/testing/AuthMenu.integration.test.tsx` covers login and registration flows, and `src/testing/App.test.tsx` covers movie discovery and watchlist behavior.
+The frontend uses the following backend routes by default:
 
-## Browser tests
+| Method | Endpoint | Purpose |
+|---|---|---|
+| GET | `/api/movies` | Retrieve paginated movies and apply search and filtering criteria. |
+| GET | `/api/movies/genres` | Retrieve available movie genres. |
+| GET | `/api/comments` | Retrieve paginated comments for a movie. |
+| POST | `/api/comments` | Submit a movie comment. |
+| POST | `/api/users` | Register a new account. |
+| POST | `/api/users/login` | Authenticate an existing account. |
 
-Run `npm run cypress:run` with the Vite development server running. Use `npm run cypress:open` to launch the Cypress interface. Scenarios in `cypress/e2e` cover catalog search, registration, login, and password-confirmation validation; API responses are stubbed.
+Movie requests use `page` and `limit` parameters, with a default page size of 30. Comment requests use `movieId`, `page`, and `limit`, with a default page size of 20.
 
-Currently, two official plugins are available:
+### Data handling
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Oxc](https://oxc.rs)
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/)
+The frontend adapts the backend's MFlix movie documents into its application model. This includes fields such as `_id`, `imdb.rating`, `fullplot`, `genres`, `directors`, `cast`, and `poster`.
 
-## React Compiler
+Search and filtering are performed by the backend against the complete movie collection. This includes text search, genre filtering, advanced field filters, numeric ranges, pagination, and sorting.
 
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
+Additional implementation details:
 
-## Expanding the ESLint configuration
+- Genre options are retrieved dynamically from the backend rather than maintained as a hard-coded list.
+- Multiple selected genres use AND filtering: movies must match every selected genre.
+- Watchlist entries are retrieved using their saved movie IDs and displayed in pages of 30.
+- Guest and authenticated users have separate watchlists.
+- Watchlists are persisted in browser local storage and do not synchronise across browsers or devices.
+- Comments are publicly readable, while creating, editing, and deleting comments requires authentication.
+- The backend enforces comment ownership and authorisation.
+- When a protected request receives an HTTP 401 response, the frontend clears the saved authentication state and prompts the user to log in again.
 
-If you are developing a production application, we recommend updating the configuration to enable type-aware lint rules:
+## Testing and Validation
 
-```js
-export default defineConfig([
-  globalIgnores(['dist']),
-  {
-    files: ['**/*.{ts,tsx}'],
-    extends: [
-      // Other configs...
+The project uses Vitest, React Testing Library, and Cypress to validate application functionality.
 
-      // Remove tseslint.configs.recommended and replace with this
-      tseslint.configs.recommendedTypeChecked,
-      // Alternatively, use this for stricter rules
-      tseslint.configs.strictTypeChecked,
-      // Optionally, add this for stylistic rules
-      tseslint.configs.stylisticTypeChecked,
+### Unit and integration tests
 
-      // Other configs...
-    ],
-    languageOptions: {
-      parserOptions: {
-        project: ['./tsconfig.node.json', './tsconfig.app.json'],
-        tsconfigRootDir: import.meta.dirname,
-      },
-      // other options...
-    },
-  },
-])
+Run the test suite with:
 
+```bash
+npm test
 ```
 
-You can also install [eslint-plugin-react-x](https://npmx.dev/package/eslint-plugin-react-x) and [eslint-plugin-react-dom](https://npmx.dev/package/eslint-plugin-react-dom) for React-specific lint rules:
+Additional commands:
 
-```js
-// eslint.config.js
-import reactX from 'eslint-plugin-react-x'
-import reactDom from 'eslint-plugin-react-dom'
-
-export default defineConfig([
-  globalIgnores(['dist']),
-  {
-    files: ['**/*.{ts,tsx}'],
-    extends: [
-      // Other configs...
-      // Enable lint rules for React
-      reactX.configs['recommended-typescript'],
-      // Enable lint rules for React DOM
-      reactDom.configs.recommended,
-    ],
-    languageOptions: {
-      parserOptions: {
-        project: ['./tsconfig.node.json', './tsconfig.app.json'],
-        tsconfigRootDir: import.meta.dirname,
-      },
-      // other options...
-    },
-  },
-])
-
+```bash
+npm run test:watch
+npm test -- --coverage
 ```
+
+The coverage configuration enforces a minimum of 98% branch coverage.
+
+Tests are organised around application features:
+
+- `src/testing/api.test.ts` – Authentication API requests and responses.
+- `src/testing/AuthMenu.integration.test.tsx` – Registration and login workflows.
+- `src/testing/App.test.tsx` – Movie discovery and watchlist functionality.
+
+### Browser tests
+
+Cypress tests cover browser-level workflows, including catalogue search, registration, login, and password confirmation validation.
+
+Start the Vite development server, then run:
+
+```bash
+npm run cypress:run
+```
+
+To launch the interactive Cypress interface:
+
+```bash
+npm run cypress:open
+```
+
+API responses are stubbed in these tests, allowing frontend workflows to be tested independently of the backend.
+
+### Build and code quality
+
+Validate the production build and code quality with:
+
+```bash
+npm run build
+npm run lint
+```
+

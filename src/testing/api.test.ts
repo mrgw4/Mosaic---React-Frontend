@@ -236,16 +236,35 @@ describe('auth API unit tests', () => {
 
     it('treats non-finite optional scores as unavailable', async () => {
       stubFetch(jsonResponse({
-        data: [{ tomatoes: { viewer: { meter: 'not-a-score', rating: 'Infinity' } } }],
-        pagination: { page: 1, limit: 30, total: 1, pages: 1, hasNextPage: false, hasPrevPage: false },
+        data: [
+          { year: Number.POSITIVE_INFINITY },
+          { year: 'not a year' },
+          { tomatoes: { viewer: { meter: 'not-a-score', rating: 'Infinity' } } },
+        ],
+        pagination: { page: 1, limit: 30, total: 3, pages: 1, hasNextPage: false, hasPrevPage: false },
       }))
 
       const { movies } = await getMovies()
 
-      expect(movies[0].tomatoes).toMatchObject({
+      expect(movies.slice(0, 2).map((movie) => movie.year)).toEqual([0, 0])
+      expect(movies[2].tomatoes).toMatchObject({
         viewerMeter: null,
         viewerRating: null,
       })
+    })
+
+    it('uses the year fallback for non-finite numeric values', async () => {
+      vi.stubGlobal('fetch', vi.fn(async () => ({
+        ok: true,
+        json: async () => ({
+          data: [{ year: Number.POSITIVE_INFINITY }],
+          pagination: { page: 1, limit: 30, total: 1, pages: 1, hasNextPage: false, hasPrevPage: false },
+        }),
+      })))
+
+      const { movies } = await getMovies()
+
+      expect(movies[0].year).toBe(0)
     })
 
     it.each([

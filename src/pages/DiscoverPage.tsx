@@ -345,10 +345,7 @@ function DiscoverPage() {
   }, [search])
 
   useEffect(() => {
-    const timeout = window.setTimeout(() => {
-      setDebouncedCommentAuthorSearch(commentAuthorSearch.trim())
-      setCommentPage(1)
-    }, 300)
+    const timeout = window.setTimeout(() => setDebouncedCommentAuthorSearch(commentAuthorSearch.trim()), 300)
     return () => window.clearTimeout(timeout)
   }, [commentAuthorSearch])
 
@@ -1394,6 +1391,7 @@ function DiscoverPage() {
                   maxLength={50}
                   onChange={(event) => {
                     setCommentAuthorSearch(event.target.value)
+                    setCommentPage(1)
                     setCommentPendingDeletion(null)
                     setEditingCommentId('')
                     setEditingCommentText('')

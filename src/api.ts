@@ -126,9 +126,8 @@ function endpointUrl(endpoint: string, query?: Record<string, string>) {
   return url.toString()
 }
 
-async function request<T>(url: string, init?: RequestInit): Promise<T> {
-  const headers = init?.body ? { 'Content-Type': 'application/json', ...init.headers } : init?.headers
-  const response = await fetch(url, { ...init, headers })
+async function request<T>(url: string): Promise<T> {
+  const response = await fetch(url, {})
   if (!response.ok) throw new Error(`Request failed (${response.status}).`)
   return response.json() as Promise<T>
 }

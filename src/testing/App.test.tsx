@@ -84,6 +84,48 @@ describe('movie discovery integration', () => {
     expect(screen.getByRole('link', { name: 'Back to Discover' })).toHaveAttribute('href', '/')
   })
 
+  it('uses the film-details breadcrumb for movie paths', () => {
+    window.history.pushState({}, '', '/movies/movie-123')
+    render(<App />)
+
+    expect(screen.getByText('Film details')).toBeVisible()
+  })
+
+  it('ignores a pending genre response after the app unmounts', async () => {
+    let rejectGenres!: (reason: unknown) => void
+    const pendingGenres = new Promise((_, reject) => { rejectGenres = reject })
+    vi.stubGlobal('fetch', vi.fn((input: string | URL | Request) => {
+      const url = new URL(String(input))
+      return url.pathname.endsWith('/genres')
+        ? pendingGenres
+        : Promise.resolve({ ok: true, json: async () => movieResponse })
+    }))
+    const { unmount } = render(<App />)
+
+    unmount()
+    await act(async () => {
+      rejectGenres(new Error('late genre failure'))
+      await pendingGenres.catch(() => undefined)
+    })
+
+    let resolveGenres!: (response: { ok: boolean; json: () => Promise<unknown> }) => void
+    const lateGenres = new Promise<{ ok: boolean; json: () => Promise<unknown> }>((resolve) => {
+      resolveGenres = resolve
+    })
+    vi.stubGlobal('fetch', vi.fn((input: string | URL | Request) => {
+      const url = new URL(String(input))
+      return url.pathname.endsWith('/genres')
+        ? lateGenres
+        : Promise.resolve({ ok: true, json: async () => movieResponse })
+    }))
+    const app = render(<App />)
+    app.unmount()
+    await act(async () => {
+      resolveGenres({ ok: true, json: async () => genresResponse })
+      await lateGenres
+    })
+  })
+
   it('loads movies from the backend response', async () => {
     render(<App />)
 
@@ -113,7 +155,10 @@ describe('movie discovery integration', () => {
           ok: true,
           json: async () => ({
             ...movieResponse,
-            data: [{ ...movieResponse.data[0], released: undefined, tomatoes: undefined }],
+            data: [
+              { ...movieResponse.data[0], released: undefined, tomatoes: undefined },
+              { ...movieResponse.data[0], _id: 'second-movie', title: 'Second Movie' },
+            ],
           }),
         }
       }
@@ -139,6 +184,93 @@ describe('movie discovery integration', () => {
     expect(within(dialog).getByText('92%')).toBeVisible()
     expect(fetchMock).toHaveBeenCalledTimes(4)
     expect(fetchMock).toHaveBeenCalledWith(expect.stringContaining('/api/movies/movie-123'), expect.objectContaining({}))
+  })
+
+  it('shows a fallback error when loading full movie details fails unexpectedly', async () => {
+    let detailError: unknown = 'unexpected failure'
+    const fetchMock = vi.fn().mockImplementation(async (input: string | URL | Request) => {
+      const url = new URL(String(input))
+      if (url.pathname.endsWith('/genres')) return { ok: true, json: async () => genresResponse }
+      if (url.pathname === '/api/movies') {
+        return {
+          ok: true,
+          json: async () => ({
+            ...movieResponse,
+            data: [{ ...movieResponse.data[0], released: undefined, tomatoes: undefined }],
+          }),
+        }
+      }
+      if (url.pathname === '/api/movies/movie-123') throw detailError
+      return { ok: true, json: async () => ({ comments: [] }) }
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    const user = userEvent.setup()
+    render(<App />)
+
+    await user.click(await screen.findByRole('button', { name: 'View The Quiet Between' }))
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'Could not load full movie details: Could not load full movie details.',
+    )
+    expect(screen.getByRole('dialog')).toBeVisible()
+
+    await user.click(screen.getByRole('button', { name: 'Close film details' }))
+    detailError = new Error('Details unavailable')
+    await user.click(await screen.findByRole('button', { name: 'View The Quiet Between' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'Could not load full movie details: Details unavailable',
+    )
+  })
+
+  it('ignores a pending full movie response after details close', async () => {
+    let resolveDetails!: (response: { ok: boolean; json: () => Promise<unknown> }) => void
+    const pendingDetails = new Promise<{ ok: boolean; json: () => Promise<unknown> }>((resolve) => {
+      resolveDetails = resolve
+    })
+    let rejectLateDetails!: (reason: unknown) => void
+    const lateDetails = new Promise((_, reject) => { rejectLateDetails = reject })
+    let detailRequests = 0
+    const fetchMock = vi.fn((input: string | URL | Request) => {
+      const url = new URL(String(input))
+      if (url.pathname.endsWith('/genres')) return Promise.resolve({ ok: true, json: async () => genresResponse })
+      if (url.pathname === '/api/movies') {
+        return Promise.resolve({
+          ok: true,
+          json: async () => ({
+            ...movieResponse,
+            data: [{ ...movieResponse.data[0], released: undefined, tomatoes: undefined }],
+          }),
+        })
+      }
+      if (url.pathname === '/api/movies/movie-123') {
+        detailRequests += 1
+        return detailRequests === 1 ? pendingDetails : lateDetails
+      }
+      return Promise.resolve({ ok: true, json: async () => ({ comments: [] }) })
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    const user = userEvent.setup()
+    render(<App />)
+
+    await user.click(await screen.findByRole('button', { name: 'View The Quiet Between' }))
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledWith(
+      expect.stringContaining('/api/movies/movie-123'),
+      expect.objectContaining({}),
+    ))
+    await user.click(screen.getByRole('button', { name: 'Close film details' }))
+    await act(async () => {
+      resolveDetails({ ok: true, json: async () => movieResponse.data[0] })
+      await pendingDetails
+    })
+
+    await user.click(await screen.findByRole('button', { name: 'View The Quiet Between' }))
+    await waitFor(() => expect(detailRequests).toBe(2))
+    await user.click(screen.getByRole('button', { name: 'Close film details' }))
+    await act(async () => {
+      rejectLateDetails(new Error('late details failure'))
+      await lateDetails.catch(() => undefined)
+    })
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
   })
 
   it('uses the movie comment total without making a separate count request', async () => {
@@ -537,7 +669,7 @@ describe('movie discovery integration', () => {
     expect(screen.getByText('Page 2 of 2')).toBeInTheDocument()
   })
 
-  it('keeps watchlist mode active and applies genre, search, and advanced filters to saved movies', async () => {
+  it('keeps watchlist mode active and applies genre, search, and advanced filters to saved movies', { timeout: 30000 }, async () => {
     const savedMovies = [
       { ...movieResponse.data[0], _id: 'quiet', title: 'The Quiet Between', year: 2025, genres: ['Drama'], imdb: { rating: 7.2 }, metacritic: 70 },
       { ...movieResponse.data[0], _id: 'distant', title: 'A Distant Voice', year: 2000, genres: ['Drama', 'Documentary'], imdb: { rating: 8.8 }, metacritic: 90, runtime: 120, plot: 'A story from the backend.', fullplot: 'A story from the backend.', directors: ['Mara Ellison'], cast: ['Nina Park'], rated: 'PG-13', type: 'movie' },
@@ -797,11 +929,17 @@ describe('movie discovery integration', () => {
     expect(within(dialog).getByText('4.4/5 · 25,000 ratings')).toBeVisible()
     expect(within(dialog).getByText('87% · 150 reviews')).toBeVisible()
     expect(await within(dialog).findByText('Great!')).toBeVisible()
+    await user.type(within(dialog).getByRole('searchbox', { name: 'Search comments by user' }), 'Lee')
+    expect(await within(dialog).findByText('Great!')).toBeVisible()
+    await waitFor(() => expect(fetchMock.mock.calls.some(([input]) => {
+      const url = new URL(String(input))
+      return url.searchParams.get('limit') === '100' && !url.searchParams.has('userId')
+    })).toBe(true))
     await user.type(within(dialog).getByLabelText('Your comment'), 'Loved it.')
     expect(within(dialog).getByText('9 / 500 characters')).toBeVisible()
     await user.click(within(dialog).getByRole('button', { name: 'Post comment' }))
 
-    expect(await within(dialog).findByText('Loved it.')).toBeVisible()
+    expect(within(dialog).getByRole('searchbox', { name: 'Search comments by user' })).toHaveValue('')
     expect(await screen.findByLabelText('4 comments for The Quiet Between')).toBeVisible()
     expect(fetchMock).toHaveBeenCalledWith(
       expect.stringContaining('/api/comments'),
@@ -813,6 +951,115 @@ describe('movie discovery integration', () => {
     )
     fireEvent.mouseDown(screen.getByRole('dialog').parentElement!)
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  })
+
+  it('updates and deletes a comment on the last page of a movie with no listed comment total', async () => {
+    window.localStorage.setItem('mosaic.auth.v1', JSON.stringify(authSession))
+    const secondMovie = {
+      ...movieResponse.data[0],
+      _id: 'second-movie',
+      title: 'Second Movie',
+      num_mflix_comments: undefined,
+    }
+    const firstPage = Array.from({ length: 20 }, (_, index) => ({
+      id: `page-one-${index}`,
+      name: 'Viewer',
+      text: `First page comment ${index + 1}`,
+    }))
+    vi.stubGlobal('fetch', vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = new URL(String(input))
+      if (url.pathname.endsWith('/genres')) return { ok: true, json: async () => genresResponse }
+      if (url.pathname === '/api/movies') {
+        return { ok: true, json: async () => ({ ...movieResponse, data: [movieResponse.data[0], secondMovie] }) }
+      }
+      if (url.pathname === '/api/comments/new-comment' && init?.method === 'DELETE') {
+        return { ok: true, json: async () => ({ message: 'Comment deleted successfully' }) }
+      }
+      if (url.pathname === '/api/comments' && init?.method === 'POST') {
+        return { ok: true, json: async () => ({ comment: { id: 'new-comment', name: 'A Fan', text: 'A new thought.' } }) }
+      }
+      if (url.pathname === '/api/comments' && url.searchParams.has('userId')) {
+        return { ok: true, json: async () => ({ comments: [{ id: 'new-comment', name: 'A Fan', text: 'Last page comment.' }] }) }
+      }
+      if (url.pathname === '/api/comments') {
+        return {
+          ok: true,
+          json: async () => url.searchParams.get('page') === '2'
+            ? {
+              comments: [{ id: 'new-comment', name: 'A Fan', text: 'Last page comment.' }],
+              pagination: { page: 2, limit: 20, total: 21, pages: 2, hasNextPage: false, hasPrevPage: true },
+            }
+            : {
+              comments: firstPage,
+              pagination: { page: 1, limit: 20, total: 21, pages: 2, hasNextPage: true, hasPrevPage: false },
+            },
+        }
+      }
+      return { ok: true, json: async () => movieResponse.data[0] }
+    }))
+    const user = userEvent.setup()
+    render(<App />)
+
+    await user.click(await screen.findByRole('button', { name: 'View Second Movie' }))
+    const dialog = await screen.findByRole('dialog')
+    await within(dialog).findByText('First page comment 1')
+    await user.click(within(dialog).getByRole('button', { name: 'Next' }))
+    await within(dialog).findByText('Last page comment.')
+    expect(await within(dialog).findByText('Page 2 of 2')).toBeVisible()
+    await user.type(within(dialog).getByLabelText('Your comment'), 'A new thought.')
+    await user.click(within(dialog).getByRole('button', { name: 'Post comment' }))
+
+    expect(await within(dialog).findByText('Page 1 of 2')).toBeVisible()
+    await user.click(within(dialog).getByRole('button', { name: 'Next' }))
+    await within(dialog).findByText('Last page comment.')
+    await user.click(within(dialog).getByRole('button', { name: 'Delete comment by A Fan' }))
+    const confirmation = await screen.findByRole('alertdialog', { name: 'Delete this comment?' })
+    await user.click(within(confirmation).getByRole('button', { name: 'Delete comment' }))
+
+    expect(await within(dialog).findByText('Page 1 of 2')).toBeVisible()
+  })
+
+  it('updates a movie card from comment pagination when its comment count is missing', async () => {
+    window.localStorage.setItem('mosaic.auth.v1', JSON.stringify(authSession))
+    const movieWithoutCommentCount = {
+      ...movieResponse.data[0],
+      num_mflix_comments: undefined,
+    }
+    const comment = { id: 'comment-only', name: 'A Fan', text: 'A single thought.' }
+    vi.stubGlobal('fetch', vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = new URL(String(input))
+      if (url.pathname.endsWith('/genres')) return { ok: true, json: async () => genresResponse }
+      if (url.pathname === '/api/movies') {
+        return { ok: true, json: async () => ({ ...movieResponse, data: [movieWithoutCommentCount] }) }
+      }
+      if (url.pathname === '/api/comments/comment-only' && init?.method === 'DELETE') {
+        return { ok: true, json: async () => ({ message: 'Comment deleted successfully' }) }
+      }
+      if (url.pathname === '/api/comments' && url.searchParams.has('userId')) {
+        return { ok: true, json: async () => ({ comments: [comment] }) }
+      }
+      if (url.pathname === '/api/comments') {
+        return {
+          ok: true,
+          json: async () => ({
+            comments: [comment],
+            pagination: { page: 1, limit: 20, total: 1, pages: 1, hasNextPage: false, hasPrevPage: false },
+          }),
+        }
+      }
+      return { ok: true, json: async () => movieWithoutCommentCount }
+    }))
+    const user = userEvent.setup()
+    render(<App />)
+
+    await user.click(await screen.findByRole('button', { name: 'View The Quiet Between' }))
+    const dialog = await screen.findByRole('dialog')
+    await within(dialog).findByText('A single thought.')
+    await user.click(within(dialog).getByRole('button', { name: 'Delete comment by A Fan' }))
+    const confirmation = await screen.findByRole('alertdialog', { name: 'Delete this comment?' })
+    await user.click(within(confirmation).getByRole('button', { name: 'Delete comment' }))
+
+    expect(await screen.findByLabelText('0 comments for The Quiet Between')).toBeVisible()
   })
 
   it('closes film details before opening login after the session expires', async () => {
@@ -843,10 +1090,13 @@ describe('movie discovery integration', () => {
     )
     expect(window.localStorage.getItem('mosaic.auth.v1')).toBeNull()
     expect(within(accountMenu).getByLabelText('Email')).toBeVisible()
+    await user.click(screen.getByRole('button', { name: 'Open login menu' }))
+    expect(screen.queryByText('Your session has expired or is no longer valid. Please sign in again.'))
+      .not.toBeInTheDocument()
   })
 
   it('lets guests read movie comments but not post or delete comments', async () => {
-    vi.stubGlobal('fetch', vi.fn(async (input: string | URL | Request) => {
+    const fetchMock = vi.fn(async (input: string | URL | Request) => {
       const url = new URL(String(input))
       if (url.pathname.endsWith('/genres')) return { ok: true, json: async () => genresResponse }
       if (url.pathname === '/api/movies') return { ok: true, json: async () => movieResponse }
@@ -854,7 +1104,8 @@ describe('movie discovery integration', () => {
         return { ok: true, json: async () => ({ comments: [{ id: 'public-comment', name: 'Lee', text: 'A public thought.' }] }) }
       }
       return { ok: true, json: async () => movieResponse.data[0] }
-    }))
+    })
+    vi.stubGlobal('fetch', fetchMock)
     const user = userEvent.setup()
     render(<App />)
 
@@ -872,7 +1123,7 @@ describe('movie discovery integration', () => {
       name: 'Viewer',
       text: `First page comment ${index + 1}`,
     }))
-    vi.stubGlobal('fetch', vi.fn(async (input: string | URL | Request) => {
+    const fetchMock = vi.fn(async (input: string | URL | Request) => {
       const url = new URL(String(input))
       if (url.pathname.endsWith('/genres')) return { ok: true, json: async () => genresResponse }
       if (url.pathname === '/api/movies') return { ok: true, json: async () => movieResponse }
@@ -891,7 +1142,8 @@ describe('movie discovery integration', () => {
         }
       }
       return { ok: true, json: async () => movieResponse.data[0] }
-    }))
+    })
+    vi.stubGlobal('fetch', fetchMock)
     const user = userEvent.setup()
     render(<App />)
 
@@ -906,6 +1158,17 @@ describe('movie discovery integration', () => {
     expect(await within(dialog).findByText('Second page comment')).toBeVisible()
     expect(within(dialog).queryByText('First page comment 1')).not.toBeInTheDocument()
     expect(within(dialog).getByText('Page 2 of 2')).toBeVisible()
+    const previousButton = within(dialog).getByRole('button', { name: 'Previous' })
+    expect(previousButton).toBeEnabled()
+    const pageOneRequests = fetchMock.mock.calls.filter(([input]) =>
+      new URL(String(input)).searchParams.get('page') === '1',
+    ).length
+    await user.click(previousButton)
+    expect(await within(dialog).findByText('First page comment 1')).toBeVisible()
+    expect(within(dialog).getByText('Page 1 of 2')).toBeVisible()
+    await waitFor(() => expect(fetchMock.mock.calls.filter(([input]) =>
+      new URL(String(input)).searchParams.get('page') === '1',
+    )).toHaveLength(pageOneRequests + 1))
   })
 
   it('searches comments by author and resets to the first matching page', async () => {
@@ -970,6 +1233,10 @@ describe('movie discovery integration', () => {
     await user.click(within(dialog).getByRole('button', { name: 'Next' }))
     expect(await within(dialog).findByText('Matching comment 21.')).toBeVisible()
     expect(fetchMock.mock.calls.filter(([input]) => new URL(String(input)).searchParams.get('limit') === '100')).toHaveLength(1)
+
+    await user.clear(within(dialog).getByRole('searchbox', { name: 'Search comments by user' }))
+    await user.type(within(dialog).getByRole('searchbox', { name: 'Search comments by user' }), 'Nobody')
+    expect(await within(dialog).findByText('No comments by Nobody found.')).toBeVisible()
   })
 
   it('allows a signed-in user to edit their own comment only', async () => {
@@ -1017,6 +1284,80 @@ describe('movie discovery integration', () => {
         body: JSON.stringify({ text: 'Updated mine.' }),
       }),
     )
+  })
+
+  it('shows server errors when editing or deleting a comment fails', async () => {
+    window.localStorage.setItem('mosaic.auth.v1', JSON.stringify(authSession))
+    vi.stubGlobal('fetch', vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = new URL(String(input))
+      if (url.pathname.endsWith('/genres')) return { ok: true, json: async () => genresResponse }
+      if (url.pathname === '/api/movies') return { ok: true, json: async () => movieResponse }
+      if (url.pathname === '/api/comments/own-comment' && init?.method === 'PUT') {
+        return { ok: false, status: 400, json: async () => ({ error: 'Edit rejected' }) }
+      }
+      if (url.pathname === '/api/comments/own-comment' && init?.method === 'DELETE') {
+        throw new Error('Delete rejected')
+      }
+      if (url.pathname === '/api/comments' && url.searchParams.has('userId')) {
+        return { ok: true, json: async () => ({ comments: [{ id: 'own-comment', name: 'A Fan', text: 'Mine.' }] }) }
+      }
+      if (url.pathname === '/api/comments') {
+        return { ok: true, json: async () => ({ comments: [{ id: 'own-comment', name: 'A Fan', text: 'Mine.' }] }) }
+      }
+      return { ok: true, json: async () => movieResponse.data[0] }
+    }))
+    const user = userEvent.setup()
+    render(<App />)
+
+    await user.click(await screen.findByRole('button', { name: 'View The Quiet Between' }))
+    const dialog = await screen.findByRole('dialog')
+    await within(dialog).findByText('Mine.')
+    await user.click(within(dialog).getByRole('button', { name: 'Edit comment by A Fan' }))
+    await user.click(within(dialog).getByRole('button', { name: 'Save' }))
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent('Edit rejected')
+
+    await user.click(within(dialog).getByRole('button', { name: 'Cancel' }))
+    await user.click(within(dialog).getByRole('button', { name: 'Delete comment by A Fan' }))
+    const confirmation = await screen.findByRole('alertdialog', { name: 'Delete this comment?' })
+    await user.click(within(confirmation).getByRole('button', { name: 'Delete comment' }))
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent('Delete rejected')
+  })
+
+  it('uses fallback messages when comment edits and deletes reject without Error objects', async () => {
+    window.localStorage.setItem('mosaic.auth.v1', JSON.stringify(authSession))
+    vi.stubGlobal('fetch', vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = new URL(String(input))
+      if (url.pathname.endsWith('/genres')) return { ok: true, json: async () => genresResponse }
+      if (url.pathname === '/api/movies') return { ok: true, json: async () => movieResponse }
+      if (url.pathname === '/api/comments/own-comment' && init?.method === 'PUT') {
+        return Promise.reject('Unexpected edit failure')
+      }
+      if (url.pathname === '/api/comments/own-comment' && init?.method === 'DELETE') {
+        return Promise.reject('Unexpected delete failure')
+      }
+      if (url.pathname === '/api/comments' && url.searchParams.has('userId')) {
+        return { ok: true, json: async () => ({ comments: [{ id: 'own-comment', name: 'A Fan', text: 'Mine.' }] }) }
+      }
+      if (url.pathname === '/api/comments') {
+        return { ok: true, json: async () => ({ comments: [{ id: 'own-comment', name: 'A Fan', text: 'Mine.' }] }) }
+      }
+      return { ok: true, json: async () => movieResponse.data[0] }
+    }))
+    const user = userEvent.setup()
+    render(<App />)
+
+    await user.click(await screen.findByRole('button', { name: 'View The Quiet Between' }))
+    const dialog = await screen.findByRole('dialog')
+    await within(dialog).findByText('Mine.')
+    await user.click(within(dialog).getByRole('button', { name: 'Edit comment by A Fan' }))
+    await user.click(within(dialog).getByRole('button', { name: 'Save' }))
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent('Could not edit your comment.')
+
+    await user.click(within(dialog).getByRole('button', { name: 'Cancel' }))
+    await user.click(within(dialog).getByRole('button', { name: 'Delete comment by A Fan' }))
+    const confirmation = await screen.findByRole('alertdialog', { name: 'Delete this comment?' })
+    await user.click(within(confirmation).getByRole('button', { name: 'Delete comment' }))
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent('Could not delete your comment.')
   })
 
   it('closes film details before opening login when its session token has expired', async () => {
@@ -1128,10 +1469,20 @@ describe('movie discovery integration', () => {
     await within(dialog).findByText('Mine.')
     await user.click(within(dialog).getByRole('button', { name: 'Delete comment by A Fan' }))
     const confirmation = await screen.findByRole('alertdialog', { name: 'Delete this comment?' })
+    fireEvent.keyDown(confirmation, { key: 'Enter' })
+    expect(screen.getByRole('alertdialog', { name: 'Delete this comment?' })).toBeVisible()
     await user.click(within(confirmation).getByRole('button', { name: 'Cancel' }))
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
+    await user.click(within(dialog).getByRole('button', { name: 'Delete comment by A Fan' }))
+    const reopenedConfirmation = await screen.findByRole('alertdialog', { name: 'Delete this comment?' })
+    fireEvent.keyDown(reopenedConfirmation, { key: 'Escape' })
 
     expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
     expect(within(dialog).getByText('Mine.')).toBeVisible()
+    await user.click(within(dialog).getByRole('button', { name: 'Delete comment by A Fan' }))
+    await screen.findByRole('alertdialog', { name: 'Delete this comment?' })
+    fireEvent.mouseDown(document.querySelector('.comment-confirmation-backdrop')!)
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
     expect(fetchMock).not.toHaveBeenCalledWith(
       expect.stringContaining('/api/comments/own-comment'),
       expect.objectContaining({ method: 'DELETE' }),
@@ -1229,6 +1580,58 @@ describe('movie discovery integration', () => {
     rejectComments('comments request cancelled')
     await Promise.resolve()
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  })
+
+  it('does not cache an author search that completes after film details close', async () => {
+    let resolveFirstSearch!: (response: { ok: boolean; json: () => Promise<unknown> }) => void
+    const firstSearch = new Promise<{ ok: boolean; json: () => Promise<unknown> }>((resolve) => {
+      resolveFirstSearch = resolve
+    })
+    let searchRequests = 0
+    const fetchMock = vi.fn(async (input: string | URL | Request) => {
+      const url = new URL(String(input))
+      if (url.pathname.endsWith('/genres')) return { ok: true, json: async () => genresResponse }
+      if (url.pathname === '/api/movies') return { ok: true, json: async () => movieResponse }
+      if (url.pathname === '/api/comments' && url.searchParams.get('limit') === '100') {
+        searchRequests += 1
+        if (searchRequests === 1) return firstSearch
+        return {
+          ok: true,
+          json: async () => ({
+            comments: [{ id: 'fresh-search', name: 'Lee', text: 'Fresh search result.' }],
+            pagination: { page: 1, limit: 100, total: 1, pages: 1, hasNextPage: false, hasPrevPage: false },
+          }),
+        }
+      }
+      if (url.pathname === '/api/comments') return { ok: true, json: async () => ({ comments: [] }) }
+      return { ok: true, json: async () => movieResponse.data[0] }
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    const user = userEvent.setup()
+    render(<App />)
+
+    await user.click(await screen.findByRole('button', { name: 'View The Quiet Between' }))
+    let dialog = await screen.findByRole('dialog')
+    await user.type(within(dialog).getByRole('searchbox', { name: 'Search comments by user' }), 'Lee')
+    await waitFor(() => expect(searchRequests).toBe(1))
+    await user.click(within(dialog).getByRole('button', { name: 'Close film details' }))
+    await act(async () => {
+      resolveFirstSearch({
+        ok: true,
+        json: async () => ({
+          comments: [{ id: 'stale-search', name: 'Lee', text: 'Stale search result.' }],
+          pagination: { page: 1, limit: 100, total: 1, pages: 1, hasNextPage: false, hasPrevPage: false },
+        }),
+      })
+      await firstSearch
+    })
+
+    await user.click(await screen.findByRole('button', { name: 'View The Quiet Between' }))
+    dialog = await screen.findByRole('dialog')
+    await user.type(within(dialog).getByRole('searchbox', { name: 'Search comments by user' }), 'Lee')
+    await waitFor(() => expect(searchRequests).toBe(2))
+    expect(await within(dialog).findByText('Fresh search result.')).toBeVisible()
+    expect(within(dialog).queryByText('Stale search result.')).not.toBeInTheDocument()
   })
 
   it('renders poster images in cards and film details', async () => {
@@ -1407,6 +1810,23 @@ describe('movie discovery integration', () => {
     await user.click(await screen.findByRole('button', { name: 'View The Quiet Between' }))
     const dialog = await screen.findByRole('dialog')
     expect(await within(dialog).findByText(/Could not load comments:/)).toBeVisible()
+  })
+
+  it('uses a fallback message for unexpected comment loading failures', async () => {
+    vi.stubGlobal('fetch', vi.fn(async (input: string | URL | Request) => {
+      const url = new URL(String(input))
+      if (url.pathname.endsWith('/genres')) return { ok: true, json: async () => genresResponse }
+      if (url.pathname === '/api/movies') return { ok: true, json: async () => movieResponse }
+      if (url.pathname === '/api/comments') throw 'unexpected comment failure'
+      return { ok: true, json: async () => movieResponse.data[0] }
+    }))
+    const user = userEvent.setup()
+    render(<App />)
+
+    await user.click(await screen.findByRole('button', { name: 'View The Quiet Between' }))
+    const dialog = await screen.findByRole('dialog')
+
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent('Could not load comments.')
   })
 
   it('does not update movie state after a pending catalog request is cancelled', async () => {

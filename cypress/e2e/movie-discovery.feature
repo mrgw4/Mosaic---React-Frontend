@@ -67,6 +67,21 @@ Feature: Movie discovery and account access
     And the catalog heading should remain "A little of everything"
     And the movie "After the Orchard" should appear before "The Quiet Between"
 
+  Scenario: Default to top rated and show release dates when sorting by release date
+    Given the movie catalog is available
+    When I visit the movie discovery page
+    Then the movie sort control should default to "imdbRating"
+    And the first movie card subtitle should include "2000" and "Drama · Documentary"
+    When I sort films by "released" in "desc" order
+    Then the first movie card subtitle should include "Mar 14, 2025" and "Drama · Mystery"
+
+  Scenario: Filter movie comments by author
+    Given the movie catalog is available
+    When I visit the movie discovery page
+    And I open movie details for "The Quiet Between"
+    And I search comments by user "Morgan"
+    Then only comments by "Morgan" should be visible
+
   Scenario: Reject an inverted advanced-search range
     Given the movie catalog is available
     When I visit the movie discovery page

@@ -103,12 +103,14 @@ function getCatalogResponse(query: Record<string, unknown>) {
   const sort = queryValue(query, 'sort')
   const order = queryValue(query, 'order') === 'asc' ? 1 : -1
   movies = [...movies].sort((first, second) => {
-    const firstValue = sort === 'imdbRating' ? first.imdb.rating
+    const firstValue = sort === 'released' ? Date.parse(first.released)
+      : sort === 'imdbRating' ? first.imdb.rating
       : sort === 'runtime' ? first.runtime
         : sort === 'metacritic' ? first.metacritic
           : sort === 'title' ? first.title
             : first.year
-    const secondValue = sort === 'imdbRating' ? second.imdb.rating
+    const secondValue = sort === 'released' ? Date.parse(second.released)
+      : sort === 'imdbRating' ? second.imdb.rating
       : sort === 'runtime' ? second.runtime
         : sort === 'metacritic' ? second.metacritic
           : sort === 'title' ? second.title
@@ -158,6 +160,23 @@ Given('the movie catalog is available', () => {
   cy.intercept({ method: 'GET', pathname: '/api/movies' }, (request) => {
     request.reply({ statusCode: 200, body: getCatalogResponse(request.query) })
   }).as('getMovies')
+  cy.intercept({ method: 'GET', pathname: '/api/comments' }, {
+    statusCode: 200,
+    body: {
+      comments: [
+        { _id: 'comment-alex', name: 'Alex', text: 'A lovely film.' },
+        { _id: 'comment-morgan', name: 'Morgan', text: 'The ending stayed with me.' },
+      ],
+      pagination: {
+        page: 1,
+        limit: 20,
+        total: 2,
+        pages: 1,
+        hasNextPage: false,
+        hasPrevPage: false,
+      },
+    },
+  }).as('getComments')
 })
 
 Given('the account API is available', () => {
@@ -272,6 +291,14 @@ When('I sort films by {string} in {string} order', (sort: string, order: string)
   cy.wait('@getMovies')
   cy.get('[aria-label="Sort direction"]').select(order)
   cy.wait('@getMovies')
+})
+
+When('I open movie details for {string}', (title: string) => {
+  cy.get('.movie-card').contains('.movie-title', title).click()
+})
+
+When('I search comments by user {string}', (author: string) => {
+  cy.get('[aria-label="Search comments by user"]').type(author)
 })
 
 When('I save {string} to my watchlist', (title: string) => {
@@ -436,6 +463,25 @@ Then('the movie request should use sort {string} and order {string}', (sort: str
     expect(request.query.sort).to.equal(sort)
     expect(request.query.order).to.equal(order)
   })
+})
+
+Then('the movie sort control should default to {string}', (sort: string) => {
+  cy.get('[aria-label="Sort films"]').should('have.value', sort)
+})
+
+Then('the first movie card subtitle should include {string} and {string}', (
+  metadata: string,
+  genre: string,
+) => {
+  cy.get('.movie-card').first().find('.movie-subline')
+    .should('contain.text', metadata)
+    .and('contain.text', genre)
+    .and('not.contain.text', 'RT')
+})
+
+Then('only comments by {string} should be visible', (author: string) => {
+  cy.get('.comment-item').should('have.length', 1)
+  cy.get('.comment-item .comment-author').should('contain.text', author)
 })
 
 Then('sorting should include all available fields {string}', (sortFields: string) => {
