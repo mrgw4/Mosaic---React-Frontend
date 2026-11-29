@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   createComment,
+  deleteComment,
+  getAllComments,
   getComments,
   getGenres,
   getMovie,
@@ -8,6 +10,9 @@ import {
   login,
   logout,
   register,
+  SessionExpiredError,
+  sessionExpiredEventName,
+  updateComment,
   type AuthSession,
 } from '../api'
 
@@ -40,6 +45,8 @@ describe('auth API unit tests', () => {
           _id: 'movie-1',
           title: 'A Movie',
           year: 2000,
+          released: '1971-12-17T00:00:00.000Z',
+          num_mflix_comments: 8,
           genres: ['Drama'],
           imdb: { rating: 7.5 },
           runtime: 90,
@@ -65,6 +72,7 @@ describe('auth API unit tests', () => {
         movies: [{
           id: 'movie-1',
           title: 'A Movie',
+          commentCount: 8,
           year: 2000,
           genres: ['Drama'],
           rating: 7.5,
@@ -85,7 +93,7 @@ describe('auth API unit tests', () => {
             criticRating: 7.8,
             criticNumReviews: 150,
           },
-          released: '',
+          released: '1971-12-17T00:00:00.000Z',
           posterUrl: 'poster.jpg',
         }],
         pagination: {
@@ -152,7 +160,7 @@ describe('auth API unit tests', () => {
           {
             id: 'alternate-movie',
             title: 42,
-            year: '0',
+            year: '2012è',
             genre: 'Drama, Mystery',
             rating: 6.5,
             runtime: '90',
@@ -192,6 +200,7 @@ describe('auth API unit tests', () => {
       expect(movies[1]).toMatchObject({
         id: 'alternate-movie',
         title: '42',
+        year: 2012,
         genres: ['Drama', 'Mystery'],
         directors: ['A Director'],
         director: 'A Director',
@@ -227,16 +236,35 @@ describe('auth API unit tests', () => {
 
     it('treats non-finite optional scores as unavailable', async () => {
       stubFetch(jsonResponse({
-        data: [{ tomatoes: { viewer: { meter: 'not-a-score', rating: 'Infinity' } } }],
-        pagination: { page: 1, limit: 30, total: 1, pages: 1, hasNextPage: false, hasPrevPage: false },
+        data: [
+          { year: Number.POSITIVE_INFINITY },
+          { year: 'not a year' },
+          { tomatoes: { viewer: { meter: 'not-a-score', rating: 'Infinity' } } },
+        ],
+        pagination: { page: 1, limit: 30, total: 3, pages: 1, hasNextPage: false, hasPrevPage: false },
       }))
 
       const { movies } = await getMovies()
 
-      expect(movies[0].tomatoes).toMatchObject({
+      expect(movies.slice(0, 2).map((movie) => movie.year)).toEqual([0, 0])
+      expect(movies[2].tomatoes).toMatchObject({
         viewerMeter: null,
         viewerRating: null,
       })
+    })
+
+    it('uses the year fallback for non-finite numeric values', async () => {
+      vi.stubGlobal('fetch', vi.fn(async () => ({
+        ok: true,
+        json: async () => ({
+          data: [{ year: Number.POSITIVE_INFINITY }],
+          pagination: { page: 1, limit: 30, total: 1, pages: 1, hasNextPage: false, hasPrevPage: false },
+        }),
+      })))
+
+      const { movies } = await getMovies()
+
+      expect(movies[0].year).toBe(0)
     })
 
     it.each([
@@ -317,7 +345,7 @@ describe('auth API unit tests', () => {
     ])('unwraps comments from %s', async (_description, body) => {
       stubFetch(jsonResponse(body))
       const result = await getComments('movie-1')
-      expect(result).toHaveLength(Array.isArray(body) ? 1 : 'unexpected' in body ? 0 : 1)
+      expect(result.comments).toHaveLength(Array.isArray(body) ? 1 : 'unexpected' in body ? 0 : 1)
     })
 
     it('posts a comment and normalizes a wrapped comment response', async () => {
@@ -325,13 +353,14 @@ describe('auth API unit tests', () => {
         comment: { _id: 'comment-5', name: '  Sam  ', comment: '  Wonderful  ' },
       }, 201))
 
-      await expect(createComment({ movieId: 'movie-1', name: 'Sam', text: 'Wonderful' }))
+      await expect(createComment({ movieId: 'movie-1', text: 'Wonderful' }, 'test-token'))
         .resolves.toMatchObject({ id: 'comment-5', name: '  Sam  ', text: '  Wonderful  ' })
       expect(fetchMock).toHaveBeenCalledWith(
         expect.stringContaining('/api/comments'),
         expect.objectContaining({
           method: 'POST',
-          body: JSON.stringify({ movie_id: 'movie-1', name: 'Sam', text: 'Wonderful' }),
+          headers: { Authorization: 'Bearer test-token', 'Content-Type': 'application/json' },
+          body: JSON.stringify({ movie_id: 'movie-1', text: 'Wonderful' }),
         }),
       )
     })
@@ -339,8 +368,75 @@ describe('auth API unit tests', () => {
     it('normalizes an unwrapped comment response', async () => {
       stubFetch(jsonResponse({ id: 'comment-6', text: 'A single comment.' }))
 
-      await expect(createComment({ movieId: 'movie-1', name: 'Sam', text: 'A single comment.' }))
+      await expect(createComment({ movieId: 'movie-1', text: 'A single comment.' }, 'test-token'))
         .resolves.toMatchObject({ id: 'comment-6', text: 'A single comment.' })
+    })
+
+    it('sends pagination and owner filters when loading comments', async () => {
+      const fetchMock = stubFetch(jsonResponse({
+        comments: [{ id: 'comment-7', text: 'A paginated thought.' }],
+        pagination: { page: 2, limit: 20, total: 25, pages: 2, hasNextPage: false, hasPrevPage: true },
+      }))
+
+      await expect(getComments('movie-1', 2, 20, 'user-1')).resolves.toMatchObject({
+        comments: [{ id: 'comment-7', text: 'A paginated thought.' }],
+        pagination: { page: 2, total: 25, pages: 2, hasPrevPage: true },
+      })
+      expect(new URL(String(fetchMock.mock.calls[0][0])).search).toContain(
+        'movieId=movie-1&page=2&limit=20&userId=user-1',
+      )
+    })
+
+    it('loads all movie comment pages for client-side author search', async () => {
+      const fetchMock = vi.fn<typeof fetch>()
+        .mockResolvedValueOnce(jsonResponse({
+          comments: [{ id: 'comment-1', name: 'Jane', text: 'First page.' }],
+          pagination: { page: 1, limit: 100, total: 101, pages: 2, hasNextPage: true, hasPrevPage: false },
+        }))
+        .mockResolvedValueOnce(jsonResponse({
+          comments: [{ id: 'comment-2', name: 'Alex', text: 'Second page.' }],
+          pagination: { page: 2, limit: 100, total: 101, pages: 2, hasNextPage: false, hasPrevPage: true },
+        }))
+      vi.stubGlobal('fetch', fetchMock)
+
+      await expect(getAllComments('movie-1')).resolves.toMatchObject([
+        { id: 'comment-1', name: 'Jane' },
+        { id: 'comment-2', name: 'Alex' },
+      ])
+      expect(fetchMock).toHaveBeenNthCalledWith(1, expect.stringContaining('movieId=movie-1&page=1&limit=100'), expect.anything())
+      expect(fetchMock).toHaveBeenNthCalledWith(2, expect.stringContaining('movieId=movie-1&page=2&limit=100'), expect.anything())
+    })
+
+    it('deletes a comment with the authenticated session', async () => {
+      const fetchMock = stubFetch(jsonResponse({ message: 'Comment deleted successfully' }))
+
+      await expect(deleteComment('comment-8', 'test-token')).resolves.toBeUndefined()
+      expect(fetchMock).toHaveBeenCalledWith(
+        expect.stringContaining('/api/comments/comment-8'),
+        expect.objectContaining({
+          method: 'DELETE',
+          headers: { Authorization: 'Bearer test-token' },
+        }),
+      )
+    })
+
+    it('updates a comment with the authenticated session', async () => {
+      const fetchMock = stubFetch(jsonResponse({
+        id: 'comment-9',
+        name: 'Sam',
+        text: 'Updated thought.',
+      }))
+
+      await expect(updateComment('comment-9', 'Updated thought.', 'test-token'))
+        .resolves.toMatchObject({ id: 'comment-9', text: 'Updated thought.' })
+      expect(fetchMock).toHaveBeenCalledWith(
+        expect.stringContaining('/api/comments/comment-9'),
+        expect.objectContaining({
+          method: 'PUT',
+          headers: { Authorization: 'Bearer test-token', 'Content-Type': 'application/json' },
+          body: JSON.stringify({ text: 'Updated thought.' }),
+        }),
+      )
     })
   })
 
@@ -375,6 +471,18 @@ describe('auth API unit tests', () => {
 
     await expect(login('jane@example.com', 'wrong-password'))
       .rejects.toThrow('Invalid username or password.')
+  })
+
+  it.each(['Token expired', 'Invalid token'])('identifies rejected sessions (%s) and notifies the app to sign out', async (error) => {
+    const expiredListener = vi.fn()
+    window.addEventListener(sessionExpiredEventName, expiredListener)
+    stubFetch(jsonResponse({ error }, 401))
+
+    await expect(createComment({ movieId: 'movie-1', text: 'A thought' }, 'test-token'))
+      .rejects.toBeInstanceOf(SessionExpiredError)
+
+    expect(expiredListener).toHaveBeenCalledOnce()
+    window.removeEventListener(sessionExpiredEventName, expiredListener)
   })
 
   it('uses the HTTP status when another auth error has no JSON body', async () => {

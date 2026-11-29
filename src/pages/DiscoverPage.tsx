@@ -3,9 +3,11 @@ import {
   ArrowDownUp,
   Bookmark,
   Check,
+  Trash2,
   Film,
   Heart,
   MessageCircle,
+  Pencil,
   Play,
   Search,
   Send,
@@ -16,12 +18,19 @@ import {
 } from 'lucide-react'
 import {
   createComment,
+  deleteComment,
+  getAllComments,
   getComments,
+  getOwnedCommentIds,
   getMovie,
   getMovies,
+  sessionExpiredEventName,
+  sessionExpiredMessage,
+  updateComment,
   type AdvancedMovieFilters,
   type Movie,
   type MovieComment,
+  type MovieCommentPage,
   type MoviePage,
   type MovieSort,
   type MovieSortOrder,
@@ -36,7 +45,34 @@ const emptyPagination: MoviePage['pagination'] = {
   hasNextPage: false,
   hasPrevPage: false,
 }
+const emptyCommentPagination: MovieCommentPage['pagination'] = {
+  page: 1,
+  limit: 20,
+  total: 0,
+  pages: 0,
+  hasNextPage: false,
+  hasPrevPage: false,
+}
 const moviesPerPage = 30
+const commentsPerPage = 20
+
+function paginateComments(comments: MovieComment[], page: number): MovieCommentPage {
+  const total = comments.length
+  const pages = Math.ceil(total / commentsPerPage)
+  const currentPage = Math.min(page, Math.max(pages, 1))
+
+  return {
+    comments: comments.slice((currentPage - 1) * commentsPerPage, currentPage * commentsPerPage),
+    pagination: {
+      page: currentPage,
+      limit: commentsPerPage,
+      total,
+      pages,
+      hasNextPage: currentPage < pages,
+      hasPrevPage: currentPage > 1,
+    },
+  }
+}
 type AdvancedSearchDraft = {
   [Field in Exclude<keyof AdvancedMovieFilters, 'sort' | 'order'>]: string
 }
@@ -62,7 +98,7 @@ const emptyAdvancedSearch: AdvancedSearchDraft = {
 }
 
 const movieSortOptions: { value: MovieSort; label: string }[] = [
-  { value: 'year', label: 'Newest year' },
+  { value: 'year', label: 'Year of release' },
   { value: 'imdbRating', label: 'Top rated' },
   { value: 'title', label: 'Title' },
   { value: 'runtime', label: 'Runtime' },
@@ -71,6 +107,17 @@ const movieSortOptions: { value: MovieSort; label: string }[] = [
   { value: 'tomatoesMeter', label: 'Rotten Tomatoes audience score' },
   { value: 'tomatoesRating', label: 'Rotten Tomatoes audience rating' },
 ]
+
+const movieSortOrderLabels: Record<MovieSort, { asc: string; desc: string }> = {
+  title: { asc: 'A-Z', desc: 'Z-A' },
+  year: { asc: 'Oldest year first', desc: 'Newest year first' },
+  released: { asc: 'Oldest release first', desc: 'Newest release first' },
+  runtime: { asc: 'Shortest first', desc: 'Longest first' },
+  imdbRating: { asc: 'Lowest rated first', desc: 'Highest rated first' },
+  metacritic: { asc: 'Lowest score first', desc: 'Highest score first' },
+  tomatoesMeter: { asc: 'Lowest score first', desc: 'Highest score first' },
+  tomatoesRating: { asc: 'Lowest rating first', desc: 'Highest rating first' },
+}
 
 type WatchlistFilterOptions = {
   search: string
@@ -127,8 +174,10 @@ function getMovieSortValue(
       return movie.runtime
     case 'metacritic':
       return movie.metacritic
-    case 'released':
-      return Date.parse(movie.released) || movie.year
+    case 'released': {
+      const releaseDate = Date.parse(movie.released)
+      return Number.isFinite(releaseDate) ? releaseDate : null
+    }
     case 'imdbRating':
       return movie.rating
     case 'tomatoesMeter':
@@ -139,6 +188,23 @@ function getMovieSortValue(
     default:
       return movie.year
   }
+}
+
+function hasMovieDetails(movie: Movie): boolean {
+  const hasTomatoes = Object.values(movie.tomatoes).some((value) => value !== null)
+  const hasDirector = Boolean(movie.director) || movie.directors.length > 0
+  return Boolean(movie.released) && hasTomatoes && hasDirector
+}
+
+function formatReleaseDate(released: string): string {
+  const date = new Date(released)
+  if (!released || Number.isNaN(date.getTime())) return ''
+  return date.toLocaleDateString('en-US', {
+    year: 'numeric',
+    month: 'short',
+    day: 'numeric',
+    timeZone: 'UTC',
+  })
 }
 
 function sortWatchlistMovies(movies: Movie[], filters: AdvancedMovieFilters, sortByRating: boolean) {
@@ -170,17 +236,31 @@ function DiscoverPage() {
   const [loadError, setLoadError] = useState('')
   const [reloadKey, setReloadKey] = useState(0)
   const [selectedMovie, setSelectedMovie] = useState<Movie | null>(null)
+  const [movieDetailsLoading, setMovieDetailsLoading] = useState(false)
+  const [movieDetailsError, setMovieDetailsError] = useState('')
   const [comments, setComments] = useState<MovieComment[]>([])
-  const [commentName, setCommentName] = useState('')
+  const [commentPagination, setCommentPagination] = useState(emptyCommentPagination)
+  const [commentPage, setCommentPage] = useState(1)
+  const [commentAuthorSearch, setCommentAuthorSearch] = useState('')
+  const [debouncedCommentAuthorSearch, setDebouncedCommentAuthorSearch] = useState('')
+  const [ownedCommentIds, setOwnedCommentIds] = useState<Set<string>>(() => new Set())
   const [commentText, setCommentText] = useState('')
   const [commentError, setCommentError] = useState('')
   const [commentLoading, setCommentLoading] = useState(false)
+  const [commentPendingDeletion, setCommentPendingDeletion] = useState<MovieComment | null>(null)
+  const [commentsLoadError, setCommentsLoadError] = useState('')
+  const [loadedCommentsKey, setLoadedCommentsKey] = useState('')
+  const [deletingCommentId, setDeletingCommentId] = useState('')
+  const [editingCommentId, setEditingCommentId] = useState('')
+  const [editingCommentText, setEditingCommentText] = useState('')
+  const [savingCommentId, setSavingCommentId] = useState('')
   const [advancedSearchOpen, setAdvancedSearchOpen] = useState(false)
   const [advancedSearchDraft, setAdvancedSearchDraft] = useState<AdvancedSearchDraft>(emptyAdvancedSearch)
   const [advancedFilters, setAdvancedFilters] = useState<AdvancedMovieFilters>({})
   const [advancedSearchError, setAdvancedSearchError] = useState('')
   const [failedPosterUrls, setFailedPosterUrls] = useState<Set<string>>(() => new Set())
   const {
+    authSession,
     search,
     genres,
     genresError,
@@ -193,6 +273,7 @@ function DiscoverPage() {
     toggleSaved,
   } = useAppShell()
   const watchlistMovieCache = useRef(new Map<string, Movie>())
+  const commentsSearchCache = useRef(new Map<string, MovieComment[]>())
   const advancedFiltersKey = JSON.stringify(advancedFilters)
   const activeGenresKey = JSON.stringify(activeGenres)
   const previousFilters = useRef({
@@ -203,11 +284,70 @@ function DiscoverPage() {
     advancedFiltersKey,
   })
   const savedMoviesKey = showWatchlist ? savedMovies.join('\u001f') : ''
+  const selectedMovieId = selectedMovie?.id ?? ''
+  const commentsRequestKey = selectedMovieId
+    ? JSON.stringify([
+      selectedMovieId,
+      commentPage,
+      authSession?.user.id ?? 'guest',
+      debouncedCommentAuthorSearch,
+    ])
+    : ''
+  const commentsLoading = Boolean(selectedMovie && loadedCommentsKey !== commentsRequestKey)
+
+  useEffect(() => {
+    function handleSessionExpired() {
+      setSelectedMovie(null)
+      setCommentPendingDeletion(null)
+      setEditingCommentId('')
+      setEditingCommentText('')
+      setCommentError(sessionExpiredMessage)
+    }
+
+    window.addEventListener(sessionExpiredEventName, handleSessionExpired)
+    return () => window.removeEventListener(sessionExpiredEventName, handleSessionExpired)
+  }, [])
+
+  useEffect(() => {
+    if (
+      !selectedMovie
+      || hasMovieDetails(selectedMovie)
+      || watchlistMovieCache.current.has(selectedMovie.id)
+    ) return
+
+    let active = true
+    setMovieDetailsLoading(true)
+    setMovieDetailsError('')
+
+    getMovie(selectedMovie.id).then((movie) => {
+      if (!active) return
+      watchlistMovieCache.current.set(movie.id, movie)
+      setMovies((current) => current.map((listedMovie) =>
+        listedMovie.id === movie.id ? { ...listedMovie, ...movie } : listedMovie,
+      ))
+      setSelectedMovie(movie)
+    }).catch((error: unknown) => {
+      if (active) {
+        setMovieDetailsError(
+          error instanceof Error ? error.message : 'Could not load full movie details.',
+        )
+      }
+    }).finally(() => {
+      if (active) setMovieDetailsLoading(false)
+    })
+
+    return () => { active = false }
+  }, [selectedMovie])
 
   useEffect(() => {
     const timeout = window.setTimeout(() => setDebouncedSearch(search.trim()), 300)
     return () => window.clearTimeout(timeout)
   }, [search])
+
+  useEffect(() => {
+    const timeout = window.setTimeout(() => setDebouncedCommentAuthorSearch(commentAuthorSearch.trim()), 300)
+    return () => window.clearTimeout(timeout)
+  }, [commentAuthorSearch])
 
   useEffect(() => {
     let active = true
@@ -303,19 +443,49 @@ function DiscoverPage() {
   ])
 
   useEffect(() => {
-    if (!selectedMovie) return
+    if (!selectedMovieId) return
     let active = true
-    getComments(selectedMovie.id)
-      .then((results) => {
-      if (active) setComments(results)
-      })
-      .catch(() => {
-        if (active) setComments([])
-      })
+    const loadComments = async () => {
+      try {
+        const commentsPromise = debouncedCommentAuthorSearch
+          ? (async () => {
+            let allComments = commentsSearchCache.current.get(selectedMovieId)
+            if (!allComments) {
+              allComments = await getAllComments(selectedMovieId)
+              if (active) commentsSearchCache.current.set(selectedMovieId, allComments)
+            }
+            const searchTerm = debouncedCommentAuthorSearch.toLocaleLowerCase()
+            return paginateComments(
+              allComments.filter((comment) =>
+                comment.name.toLocaleLowerCase().includes(searchTerm),
+              ),
+              commentPage,
+            )
+          })()
+          : getComments(selectedMovieId, commentPage, commentsPerPage)
+        const [result, ownedIds] = await Promise.all([
+          commentsPromise,
+          authSession ? getOwnedCommentIds(selectedMovieId, authSession.user.id) : Promise.resolve(new Set<string>()),
+        ])
+        if (active) {
+          setComments(result.comments)
+          setCommentPagination(result.pagination)
+          setOwnedCommentIds(ownedIds)
+          setCommentsLoadError('')
+        }
+      } catch (error) {
+        if (active) {
+          setCommentsLoadError(error instanceof Error ? error.message : 'Could not load comments.')
+        }
+      } finally {
+        if (active) setLoadedCommentsKey(commentsRequestKey)
+      }
+    }
+    void loadComments()
     return () => {
       active = false
     }
-  }, [selectedMovie])
+  }, [selectedMovieId, commentPage, authSession, commentsRequestKey, debouncedCommentAuthorSearch])
 
   const filteredMovies = movies
   const featuredMovie = movies[0]
@@ -352,6 +522,13 @@ function DiscoverPage() {
   function openMovie(movie: Movie) {
     setComments([])
     setCommentError('')
+    setCommentsLoadError('')
+    setMovieDetailsLoading(false)
+    setMovieDetailsError('')
+    setCommentPage(1)
+    setCommentAuthorSearch('')
+    setDebouncedCommentAuthorSearch('')
+    commentsSearchCache.current.delete(movie.id)
     setSelectedMovie(movie)
   }
 
@@ -411,21 +588,99 @@ function DiscoverPage() {
 
   async function submitComment(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    if (!selectedMovie || !commentName.trim() || !commentText.trim()) return
+    if (!selectedMovie || !authSession || !commentText.trim()) return
     setCommentLoading(true)
     setCommentError('')
     try {
       const created = await createComment({
         movieId: selectedMovie.id,
-        name: commentName.trim(),
         text: commentText.trim(),
-      })
-      setComments((current) => [created, ...current])
+      }, authSession.token)
+      commentsSearchCache.current.delete(selectedMovie.id)
+      setMovies((current) => current.map((movie) => movie.id === selectedMovie.id
+        ? { ...movie, commentCount: (movie.commentCount ?? commentPagination.total) + 1 }
+        : movie))
+      setOwnedCommentIds((current) => new Set(current).add(created.id))
       setCommentText('')
+      const authorFilter = debouncedCommentAuthorSearch.toLocaleLowerCase()
+      if (authorFilter && !created.name.toLocaleLowerCase().includes(authorFilter)) {
+        setCommentAuthorSearch('')
+        setDebouncedCommentAuthorSearch('')
+        setCommentPage(1)
+      } else {
+        if (commentPage === 1) setComments((current) => [created, ...current].slice(0, commentsPerPage))
+        else setCommentPage(1)
+        setCommentPagination((current) => ({
+          ...current,
+          page: 1,
+          total: current.total + 1,
+          pages: Math.ceil((current.total + 1) / commentsPerPage),
+          hasNextPage: current.total + 1 > commentsPerPage,
+          hasPrevPage: false,
+        }))
+      }
     } catch (error) {
       setCommentError(error instanceof Error ? error.message : 'Could not post your comment.')
     } finally {
       setCommentLoading(false)
+    }
+  }
+
+  async function removeComment(commentId: string) {
+    if (!authSession || !selectedMovie || deletingCommentId) return
+    setDeletingCommentId(commentId)
+    setCommentError('')
+    try {
+      await deleteComment(commentId, authSession.token)
+      commentsSearchCache.current.delete(selectedMovie.id)
+      setComments((current) => current.filter((comment) => comment.id !== commentId))
+      setOwnedCommentIds((current) => {
+        const next = new Set(current)
+        next.delete(commentId)
+        return next
+      })
+      setCommentPagination((current) => ({
+        ...current,
+        total: Math.max(0, current.total - 1),
+        pages: Math.ceil(Math.max(0, current.total - 1) / commentsPerPage),
+      }))
+      setMovies((current) => current.map((movie) => movie.id === selectedMovie.id
+        ? { ...movie, commentCount: Math.max(0, (movie.commentCount ?? commentPagination.total) - 1) }
+        : movie))
+      if (comments.length === 1 && commentPage > 1) setCommentPage((current) => current - 1)
+    } catch (error) {
+      setCommentError(error instanceof Error ? error.message : 'Could not delete your comment.')
+    } finally {
+      setDeletingCommentId('')
+    }
+  }
+
+  function startEditingComment(comment: MovieComment) {
+    setEditingCommentId(comment.id)
+    setEditingCommentText(comment.text)
+    setCommentError('')
+  }
+
+  function cancelEditingComment() {
+    setEditingCommentId('')
+    setEditingCommentText('')
+  }
+
+  async function saveComment(commentId: string) {
+    if (!authSession || !editingCommentText.trim() || savingCommentId) return
+    setSavingCommentId(commentId)
+    setCommentError('')
+    try {
+      const updated = await updateComment(commentId, editingCommentText.trim(), authSession.token)
+      if (selectedMovie) commentsSearchCache.current.delete(selectedMovie.id)
+      setComments((current) => current.map((comment) => comment.id === commentId
+        ? { ...comment, ...updated, id: comment.id }
+        : comment))
+      cancelEditingComment()
+    } catch (error) {
+      setCommentError(error instanceof Error ? error.message : 'Could not edit your comment.')
+    } finally {
+      setSavingCommentId('')
     }
   }
 
@@ -537,8 +792,8 @@ function DiscoverPage() {
                 onChange={(event) => updateSortOrder(event.target.value)}
                 value={selectedSortOrder}
               >
-                <option value="desc">Highest / newest first</option>
-                <option value="asc">Lowest / oldest first</option>
+                <option value="desc">{movieSortOrderLabels[selectedSort].desc}</option>
+                <option value="asc">{movieSortOrderLabels[selectedSort].asc}</option>
               </select>
             </label>
           </div>
@@ -835,6 +1090,9 @@ function DiscoverPage() {
           <div className="movie-grid">
             {filteredMovies.map((movie, index) => {
               const isSaved = savedMovies.includes(movie.id)
+              const yearOrReleaseDate = selectedSort === 'released'
+                ? formatReleaseDate(movie.released) || '—'
+                : movie.year || '—'
 
               return (
                 <article
@@ -878,6 +1136,15 @@ function DiscoverPage() {
                       <Star size={12} fill="currentColor" />
                       {movie.rating.toFixed(1)}
                     </span>
+                    <span
+                      aria-label={movie.commentCount === null
+                        ? `Comment count unavailable for ${movie.title}`
+                        : `${movie.commentCount} comments for ${movie.title}`}
+                      className="poster-comment-count"
+                    >
+                      <MessageCircle size={12} />
+                      {movie.commentCount ?? '—'}
+                    </span>
                   </button>
 
                   <div className="movie-info">
@@ -902,17 +1169,9 @@ function DiscoverPage() {
                       </button>
                     </div>
                     <div className="movie-subline">
-                      <span>{movie.year || '—'}</span>
+                      <span>{yearOrReleaseDate}</span>
                       <i />
                       {movie.genres.slice(0, 2).join(' · ')}
-                      {movie.tomatoes.viewerMeter !== null && (
-                        <>
-                          <i />
-                          <span className="tomatoes-score" aria-label={`Rotten Tomatoes audience score ${movie.tomatoes.viewerMeter}%`}>
-                            RT {movie.tomatoes.viewerMeter}%
-                          </span>
-                        </>
-                      )}
                     </div>
                   </div>
                 </article>
@@ -1029,12 +1288,18 @@ function DiscoverPage() {
 
           <div className="detail-body">
             <div className="detail-description">
+              {movieDetailsLoading && <p className="detail-load-status" role="status">Loading full movie details…</p>}
+              {movieDetailsError && <p className="detail-load-error" role="alert">Could not load full movie details: {movieDetailsError}</p>}
               <div className="detail-section-label">THE STORY</div>
               <p>{selectedMovie.plot || 'No synopsis is available for this film yet.'}</p>
               <div className="film-facts">
                 <div>
                   <span>DIRECTOR</span>
                   <strong>{selectedMovie.director || 'Not listed'}</strong>
+                </div>
+                <div>
+                  <span>RELEASE DATE</span>
+                  <strong>{formatReleaseDate(selectedMovie.released) || 'Not listed'}</strong>
                 </div>
                 <div>
                   <span>GENRE</span>
@@ -1085,68 +1350,222 @@ function DiscoverPage() {
                   <div className="detail-section-label">AFTER THE CREDITS</div>
                   <h3>Talk about it</h3>
                 </div>
-                <span><MessageCircle size={14} /> {comments.length}</span>
+                <span><MessageCircle size={14} /> {commentPagination.total}</span>
               </div>
 
-              <form className="comment-form" onSubmit={submitComment}>
-                <input
-                  aria-label="Your name"
-                  maxLength={60}
-                  onChange={(event) => setCommentName(event.target.value)}
-                  placeholder="Your name"
-                  required
-                  value={commentName}
-                />
-                <textarea
-                  aria-label="Your comment"
-                  maxLength={1000}
-                  onChange={(event) => setCommentText(event.target.value)}
-                  placeholder="What stayed with you?"
-                  required
-                  rows={3}
-                  value={commentText}
-                />
-                {commentError && <p className="comment-error" role="alert">{commentError}</p>}
-                <button
-                  className="comment-submit"
-                  disabled={commentLoading}
-                  type="submit"
-                >
-                  {commentLoading ? 'Posting...' : 'Post comment'}
-                  <Send size={14} />
-                </button>
-              </form>
+              {authSession ? (
+                <form className="comment-form" onSubmit={submitComment}>
+                  <textarea
+                    aria-label="Your comment"
+                    maxLength={500}
+                    onChange={(event) => setCommentText(event.target.value)}
+                    placeholder="What stayed with you?"
+                    required
+                    rows={3}
+                    value={commentText}
+                  />
+                  <div className="comment-form-footer">
+                    <span className="comment-character-count">
+                      {commentText.length} / 500 characters
+                    </span>
+                    <button
+                      className="comment-submit"
+                      disabled={commentLoading || !commentText.trim()}
+                      type="submit"
+                    >
+                      {commentLoading ? 'Posting...' : 'Post comment'}
+                      <Send size={14} />
+                    </button>
+                  </div>
+                </form>
+              ) : (
+                <p className="comment-login-prompt">Log in from the account menu to post and manage your comments.</p>
+              )}
+              {commentError && <p className="comment-error" role="alert">{commentError}</p>}
 
-              <div className="comment-list">
-                {comments.length ? (
-                  comments.map((comment) => (
-                    <article className="comment-item" key={comment.id}>
-                      <div className="comment-avatar">
-                        {comment.name.slice(0, 1).toUpperCase()}
-                      </div>
-                      <div>
-                        <div className="comment-author">
-                          {comment.name}
-                          <time>
-                            {comment.date
-                              ? new Date(comment.date).toLocaleDateString()
-                              : 'Just now'}
-                          </time>
+              <label className="comment-author-search">
+                <Search aria-hidden="true" size={14} />
+                <span>Search comments by user</span>
+                <input
+                  aria-label="Search comments by user"
+                  maxLength={50}
+                  onChange={(event) => {
+                    setCommentAuthorSearch(event.target.value)
+                    setCommentPage(1)
+                    setCommentPendingDeletion(null)
+                    setEditingCommentId('')
+                    setEditingCommentText('')
+                  }}
+                  placeholder="Name"
+                  type="search"
+                  value={commentAuthorSearch}
+                />
+              </label>
+              {!commentsLoading && commentsLoadError && <p className="comment-error" role="alert">Could not load comments: {commentsLoadError}</p>}
+              <div aria-label="Movie comments" aria-live="polite" className="comment-list">
+                {commentsLoading ? (
+                  <div className="no-comments" role="status">Loading comments...</div>
+                ) : commentsLoadError ? null : comments.length ? (
+                  comments.map((comment) => {
+                    const isOwnComment = ownedCommentIds.has(comment.id)
+                    return (
+                      <article className="comment-item" key={comment.id}>
+                        <div className="comment-avatar">
+                          {comment.name.slice(0, 1).toUpperCase()}
                         </div>
-                        <p>{comment.text}</p>
-                      </div>
-                    </article>
-                  ))
+                        <div className="comment-content">
+                          <div className="comment-author">
+                            {comment.name}
+                            {isOwnComment && <span className="comment-owner">YOU</span>}
+                            <time>
+                              {comment.date
+                                ? new Date(comment.date).toLocaleDateString()
+                                : 'Just now'}
+                            </time>
+                          </div>
+                          {editingCommentId === comment.id ? (
+                            <form
+                              className="comment-edit-form"
+                              onSubmit={(event) => {
+                                                event.preventDefault()
+                                void saveComment(comment.id)
+                              }}
+                            >
+                              <textarea
+                                aria-label={`Edit comment by ${comment.name}`}
+                                maxLength={500}
+                                onChange={(event) => setEditingCommentText(event.target.value)}
+                                required
+                                rows={3}
+                                value={editingCommentText}
+                              />
+                              <div className="comment-edit-actions">
+                                <button
+                                  className="comment-edit-cancel"
+                                  onClick={cancelEditingComment}
+                                  type="button"
+                                >
+                                  Cancel
+                                </button>
+                                <button
+                                  className="comment-edit-save"
+                                  disabled={!editingCommentText.trim() || savingCommentId !== ''}
+                                  type="submit"
+                                >
+                                  {savingCommentId === comment.id ? 'Saving...' : 'Save'}
+                                </button>
+                              </div>
+                            </form>
+                          ) : (
+                            <p>{comment.text}</p>
+                          )}
+                        </div>
+                        {isOwnComment && (
+                          <div className="comment-actions">
+                            {editingCommentId !== comment.id && (
+                              <button
+                                aria-label={`Edit comment by ${comment.name}`}
+                                className="comment-edit"
+                                disabled={deletingCommentId !== '' || savingCommentId !== ''}
+                                onClick={() => startEditingComment(comment)}
+                                type="button"
+                              >
+                                <Pencil size={14} />
+                                Edit
+                              </button>
+                            )}
+                            <button
+                              aria-label={`Delete comment by ${comment.name}`}
+                              className="comment-delete"
+                              disabled={deletingCommentId !== '' || savingCommentId !== ''}
+                              onClick={() => setCommentPendingDeletion(comment)}
+                              type="button"
+                            >
+                              {deletingCommentId === comment.id ? 'Deleting...' : <><Trash2 size={14} /> Delete</>}
+                            </button>
+                          </div>
+                        )}
+                      </article>
+                    )
+                  })
                 ) : (
                   <div className="no-comments">
-                    <Heart size={17} />
-                    Be the first to leave a thought.
+                    {debouncedCommentAuthorSearch
+                      ? `No comments by ${debouncedCommentAuthorSearch} found.`
+                      : <><Heart size={17} />Be the first to leave a thought.</>}
                   </div>
                 )}
               </div>
+              {commentPagination.pages > 1 && (
+                <nav aria-label="Comment pages" className="comment-pagination">
+                  <button
+                    disabled={!commentPagination.hasPrevPage || commentsLoading}
+                    onClick={() => setCommentPage((current) => current - 1)}
+                    type="button"
+                  >
+                    Previous
+                  </button>
+                  <span>Page {commentPagination.page} of {commentPagination.pages}</span>
+                  <button
+                    disabled={!commentPagination.hasNextPage || commentsLoading}
+                    onClick={() => setCommentPage((current) => current + 1)}
+                    type="button"
+                  >
+                    Next
+                  </button>
+                </nav>
+              )}
             </div>
           </div>
         </section>
+      {commentPendingDeletion && (
+        <div
+          className="comment-confirmation-backdrop"
+          onMouseDown={(event) => {
+            event.stopPropagation()
+            if (event.target === event.currentTarget) setCommentPendingDeletion(null)
+          }}
+        >
+          <section
+            aria-describedby="comment-confirmation-description"
+            aria-labelledby="comment-confirmation-title"
+            aria-modal="true"
+            className="comment-confirmation"
+            onKeyDown={(event) => {
+              if (event.key === 'Escape') setCommentPendingDeletion(null)
+            }}
+            role="alertdialog"
+          >
+            <div className="detail-section-label">COMMENT ACTION</div>
+            <h2 id="comment-confirmation-title">Delete this comment?</h2>
+            <p id="comment-confirmation-description">
+              This will permanently remove your comment. This action cannot be undone.
+            </p>
+            <div className="comment-confirmation-actions">
+              <button
+                autoFocus
+                className="comment-confirmation-cancel"
+                onClick={() => setCommentPendingDeletion(null)}
+                type="button"
+              >
+                Cancel
+              </button>
+              <button
+                className="comment-confirmation-delete"
+                onClick={() => {
+                  const commentId = commentPendingDeletion.id
+                  setCommentPendingDeletion(null)
+                  void removeComment(commentId)
+                }}
+                type="button"
+              >
+                <Trash2 size={13} />
+                Delete comment
+              </button>
+            </div>
+          </section>
+        </div>
+      )}
       </div>
     )}
   </div>

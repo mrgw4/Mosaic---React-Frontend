@@ -1,8 +1,9 @@
 import '@testing-library/jest-dom/vitest'
-import { cleanup, render, screen, within } from '@testing-library/react'
+import { act, cleanup, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import App from '../App'
+import { sessionExpiredEventName } from '../api'
 
 const authStorageKey = 'mosaic.auth.v1'
 const session = {
@@ -368,6 +369,25 @@ describe('account menu integration', () => {
 
     expect(await screen.findByRole('alert')).toHaveTextContent(
       'Signed out, but this browser could not clear the saved session.',
+    )
+    expect(screen.getByRole('button', { name: 'Open login menu' })).toBeVisible()
+  })
+
+  it('reports when browser storage cannot clear an expired session', async () => {
+    window.localStorage.setItem(authStorageKey, JSON.stringify(session))
+    const originalRemoveItem = Storage.prototype.removeItem
+    vi.spyOn(Storage.prototype, 'removeItem').mockImplementation(function (this: Storage, key) {
+      if (key === authStorageKey) throw new Error('Storage unavailable')
+      originalRemoveItem.call(this, key)
+    })
+    render(<App />)
+
+    act(() => {
+      window.dispatchEvent(new Event(sessionExpiredEventName))
+    })
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'Your session has expired or is no longer valid. Please sign in again. This browser could not clear the saved session.',
     )
     expect(screen.getByRole('button', { name: 'Open login menu' })).toBeVisible()
   })

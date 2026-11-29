@@ -1,6 +1,7 @@
 export type Movie = {
   id: string
   title: string
+  commentCount: number | null
   year: number
   genres: string[]
   rating: number
@@ -90,9 +91,29 @@ export type MovieSort = NonNullable<MovieQuery['sort']>
 export type MovieSortOrder = NonNullable<MovieQuery['order']>
 
 export type MovieComment = { id: string; name: string; text: string; date: string }
-type CommentInput = { movieId: string; name: string; text: string }
+export type MovieCommentPage = {
+  comments: MovieComment[]
+  pagination: {
+    page: number
+    limit: number
+    total: number
+    pages: number
+    hasNextPage: boolean
+    hasPrevPage: boolean
+  }
+}
+type CommentInput = { movieId: string; text: string }
 export type AuthUser = { id: string; name: string; email: string }
 export type AuthSession = { token: string; user: AuthUser }
+export const sessionExpiredEventName = 'mosaic:session-expired'
+export const sessionExpiredMessage = 'Your session has expired or is no longer valid. Please sign in again.'
+
+export class SessionExpiredError extends Error {
+  constructor() {
+    super(sessionExpiredMessage)
+    this.name = 'SessionExpiredError'
+  }
+}
 
 const baseUrl = (import.meta.env.VITE_API_BASE_URL ?? '').replace(/\/$/, '')
 const moviesEndpoint = import.meta.env.VITE_MOVIES_ENDPOINT ?? '/api/movies'
@@ -105,9 +126,8 @@ function endpointUrl(endpoint: string, query?: Record<string, string>) {
   return url.toString()
 }
 
-async function request<T>(url: string, init?: RequestInit): Promise<T> {
-  const headers = init?.body ? { 'Content-Type': 'application/json', ...init.headers } : init?.headers
-  const response = await fetch(url, { ...init, headers })
+async function request<T>(url: string): Promise<T> {
+  const response = await fetch(url, {})
   if (!response.ok) throw new Error(`Request failed (${response.status}).`)
   return response.json() as Promise<T>
 }
@@ -122,8 +142,12 @@ async function authRequest<T>(endpoint: string, init: RequestInit, unauthorizedM
     if (response.ok) throw new Error('The server returned an invalid response.')
   }
   if (!response.ok) {
-    if (response.status === 401 && unauthorizedMessage) throw new Error(unauthorizedMessage)
     const message = asRecord(payload).error
+    if (response.status === 401 && new Headers(headers).has('Authorization')) {
+      window.dispatchEvent(new Event(sessionExpiredEventName))
+      throw new SessionExpiredError()
+    }
+    if (response.status === 401 && unauthorizedMessage) throw new Error(unauthorizedMessage)
     throw new Error(typeof message === 'string' ? message : `Request failed (${response.status}).`)
   }
   return payload as T
@@ -152,6 +176,13 @@ function asOptionalNumber(value: unknown): number | null {
   return Number.isFinite(number) ? number : null
 }
 
+function asYear(value: unknown): number {
+  if (typeof value === 'number') return Number.isFinite(value) ? value : 0
+  if (typeof value !== 'string') return 0
+  const match = /^\s*(\d{4})/.exec(value)
+  return match ? Number(match[1]) : 0
+}
+
 function normalizeMovie(value: unknown, index: number): Movie {
   const movie = asRecord(value)
   const imdb = asRecord(movie.imdb)
@@ -163,7 +194,8 @@ function normalizeMovie(value: unknown, index: number): Movie {
   return {
     id: asString(movie._id ?? movie.id, `movie-${index}`),
     title: asString(movie.title, 'Untitled film'),
-    year: Number(movie.year) || 0,
+    commentCount: asOptionalNumber(movie.num_mflix_comments),
+    year: asYear(movie.year),
     genres: asStringArray(movie.genres ?? movie.genre),
     rating: Number(imdb.rating ?? movie.rating ?? movie.vote_average) || 0,
     runtime: Number(movie.runtime) || 0,
@@ -204,7 +236,7 @@ export async function getMovies(query: MovieQuery = {}): Promise<MoviePage> {
   const params: Record<string, string> = {
     page: String(query.page ?? 1),
     limit: '30',
-    sort: query.sortByRating ? 'imdbRating' : 'year',
+    sort: query.sortByRating === false ? 'year' : 'imdbRating',
     order: 'desc',
   }
   const search = query.search?.trim()
@@ -223,7 +255,7 @@ export async function getMovies(query: MovieQuery = {}): Promise<MoviePage> {
     if (value !== undefined) params[key] = String(value)
   }
   if (query.sort) params.sort = query.sort
-  else params.sort = query.sortByRating ? 'imdbRating' : 'year'
+  else params.sort = query.sortByRating === false ? 'year' : 'imdbRating'
   if (query.order) params.order = query.order
   else params.order = 'desc'
 
@@ -270,13 +302,81 @@ export async function getGenres(): Promise<string[]> {
     .sort((first, second) => first.localeCompare(second))
 }
 
-export async function getComments(movieId: string): Promise<MovieComment[]> {
-  const payload = await request<unknown>(endpointUrl(commentsEndpoint, { movieId }))
-  return unwrapList(payload).map(normalizeComment)
+export async function getComments(
+  movieId: string,
+  page = 1,
+  limit = 20,
+  userId?: string,
+): Promise<MovieCommentPage> {
+  const query: Record<string, string> = { movieId, page: String(page), limit: String(limit) }
+  if (userId) query.userId = userId
+  const payload = await request<unknown>(endpointUrl(commentsEndpoint, query))
+  const comments = unwrapList(payload).map(normalizeComment)
+  const pagination = asRecord(asRecord(payload).pagination)
+
+  return {
+    comments,
+    pagination: {
+      page: typeof pagination.page === 'number' ? pagination.page : page,
+      limit: typeof pagination.limit === 'number' ? pagination.limit : limit,
+      total: typeof pagination.total === 'number' ? pagination.total : comments.length,
+      pages: typeof pagination.pages === 'number' ? pagination.pages : comments.length ? 1 : 0,
+      hasNextPage: typeof pagination.hasNextPage === 'boolean' ? pagination.hasNextPage : false,
+      hasPrevPage: typeof pagination.hasPrevPage === 'boolean' ? pagination.hasPrevPage : false,
+    },
+  }
 }
 
-export async function createComment(input: CommentInput): Promise<MovieComment> {
-  const payload = await request<unknown>(endpointUrl(commentsEndpoint), { method: 'POST', body: JSON.stringify({ movie_id: input.movieId, name: input.name, text: input.text }) })
+export async function getAllComments(movieId: string): Promise<MovieComment[]> {
+  const firstPage = await getComments(movieId, 1, 100)
+  const comments = [...firstPage.comments]
+
+  for (let page = 2; page <= firstPage.pagination.pages; page += 1) {
+    const result = await getComments(movieId, page, 100)
+    comments.push(...result.comments)
+  }
+
+  return comments
+}
+
+export async function getOwnedCommentIds(movieId: string, userId: string): Promise<Set<string>> {
+  const ownedCommentIds = new Set<string>()
+  let page = 1
+  let hasNextPage = true
+
+  while (hasNextPage) {
+    const result = await getComments(movieId, page, 100, userId)
+    result.comments.forEach((comment) => ownedCommentIds.add(comment.id))
+    hasNextPage = result.pagination.hasNextPage
+    page += 1
+  }
+
+  return ownedCommentIds
+}
+
+export async function createComment(input: CommentInput, token: string): Promise<MovieComment> {
+  const payload = await authRequest<unknown>(commentsEndpoint, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${token}` },
+    body: JSON.stringify({ movie_id: input.movieId, text: input.text }),
+  })
+  const record = asRecord(payload)
+  return normalizeComment(record.comment ?? record, Date.now())
+}
+
+export async function deleteComment(commentId: string, token: string): Promise<void> {
+  await authRequest<unknown>(`${commentsEndpoint.replace(/\/$/, '')}/${encodeURIComponent(commentId)}`, {
+    method: 'DELETE',
+    headers: { Authorization: `Bearer ${token}` },
+  })
+}
+
+export async function updateComment(commentId: string, text: string, token: string): Promise<MovieComment> {
+  const payload = await authRequest<unknown>(`${commentsEndpoint.replace(/\/$/, '')}/${encodeURIComponent(commentId)}`, {
+    method: 'PUT',
+    headers: { Authorization: `Bearer ${token}` },
+    body: JSON.stringify({ text }),
+  })
   const record = asRecord(payload)
   return normalizeComment(record.comment ?? record, Date.now())
 }
