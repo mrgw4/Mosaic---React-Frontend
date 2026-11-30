@@ -10,7 +10,7 @@ The frontend communicates with a separate REST API provided by the MFlix backend
 - **Advanced search:** Filter movies by title, plot, director, cast, content rating, movie type, release year, runtime, and review scores.
 - **Movie details:** Explore movie information, including IMDb ratings, Rotten Tomatoes audience and critic scores, and review counts.
 - **Personal watchlists:** Save movies to a watchlist, with separate lists for guest users and authenticated accounts.
-- **User authentication:** Register accounts and log in to access account-specific functionality.
+- **User authentication:** Register accounts, log in, and log out to access account-specific functionality.
 - **Movie discussions:** Read and submit comments. Authenticated users can edit and delete their own comments.
 - **Server-side filtering:** Search, filtering, sorting, and pagination are applied across the complete movie collection rather than only the currently displayed page.
 - **Persistent preferences:** Watchlists are saved in browser local storage and restored between sessions.
@@ -22,8 +22,8 @@ The frontend communicates with a separate REST API provided by the MFlix backend
 | Frontend | React, TypeScript |
 | Build tooling | Vite |
 | Styling | CSS / SCSS |
-| Unit and integration testing | Vitest, React Testing Library |
-| Browser testing | Cypress |
+| Unit and integration testing | Vitest, React Testing Library, jsdom |
+| Browser testing | Cypress, Cucumber |
 | Backend | Node.js, Express, TypeScript |
 | Database | MongoDB |
 
@@ -124,7 +124,7 @@ If the backend is unavailable, the application displays a connection error and r
 
 The frontend communicates with the backend through a configurable REST API.
 
-### Environment variables
+### Development and production
 
 | Variable | Description |
 |---|---|
@@ -142,11 +142,15 @@ The frontend uses the following backend routes by default:
 | Method | Endpoint | Purpose |
 |---|---|---|
 | GET | `/api/movies` | Retrieve paginated movies and apply search and filtering criteria. |
+| GET | `/api/movies/:id` | Retrieve a movie by ID. |
 | GET | `/api/movies/genres` | Retrieve available movie genres. |
 | GET | `/api/comments` | Retrieve paginated comments for a movie. |
 | POST | `/api/comments` | Submit a movie comment. |
+| PUT | `/api/comments/:id` | Edit the signed-in user's comment. |
+| DELETE | `/api/comments/:id` | Delete the signed-in user's comment. |
 | POST | `/api/users` | Register a new account. |
 | POST | `/api/users/login` | Authenticate an existing account. |
+| POST | `/api/users/logout` | Log out of the current account. |
 
 Movie requests use `page` and `limit` parameters, with a default page size of 30. Comment requests use `movieId`, `page`, and `limit`, with a default page size of 20.
 
@@ -160,16 +164,25 @@ Additional implementation details:
 
 - Genre options are retrieved dynamically from the backend rather than maintained as a hard-coded list.
 - Multiple selected genres use AND filtering: movies must match every selected genre.
-- Watchlist entries are retrieved using their saved movie IDs and displayed in pages of 30.
-- Guest and authenticated users have separate watchlists.
-- Watchlists are persisted in browser local storage and do not synchronise across browsers or devices.
-- Comments are publicly readable, while creating, editing, and deleting comments requires authentication.
-- The backend enforces comment ownership and authorisation.
+- Guest and authenticated users have separate watchlists, persisted in browser local storage. Watchlists do not synchronise across browsers or devices.
+- Comments are publicly readable. Authenticated users can create, edit, and delete their own comments; the backend enforces ownership and authorisation.
 - When a protected request receives an HTTP 401 response, the frontend clears the saved authentication state and prompts the user to log in again.
+
+## Application Architecture
+
+The application separates backend communication, shared layout, and route-level screens.
+
+```text
+src/
+├── api.ts       Backend API clients and application data types
+├── layout/      Application shell and shared layout state
+├── pages/       Discovery and not-found screens
+└── testing/     Unit and integration tests
+```
 
 ## Testing and Validation
 
-The project uses Vitest, React Testing Library, and Cypress to validate application functionality.
+The project uses Vitest and React Testing Library for unit and integration tests, and Cypress with Cucumber for browser-level testing.
 
 ### Unit and integration tests
 
@@ -188,11 +201,12 @@ npm test -- --coverage
 
 The coverage configuration enforces a minimum of 98% branch coverage.
 
-Tests are organised around application features:
+Tests are organised around application features and shared state:
 
 - `src/testing/api.test.ts` – Authentication API requests and responses.
 - `src/testing/AuthMenu.integration.test.tsx` – Registration and login workflows.
-- `src/testing/App.test.tsx` – Movie discovery and watchlist functionality.
+- `src/testing/App.test.tsx` – Movie discovery, comments, and watchlist functionality.
+- `src/testing/AppShellContext.test.tsx` – Shared application shell state.
 
 ### Browser tests
 
