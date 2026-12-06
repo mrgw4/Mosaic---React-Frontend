@@ -58,6 +58,9 @@ const catalogMovies = [
 ]
 
 let watchlistForNextVisit: string[] | null = null
+let rawWatchlistForNextVisit: string | null = null
+let unavailableMovieIds: string[] = []
+let movieCatalogUnavailable = false
 
 function queryValue(query: Record<string, unknown>, key: string): string {
   const value = query[key]
@@ -138,6 +141,8 @@ function getCatalogResponse(query: Record<string, unknown>) {
 }
 
 Given('the movie catalog is available', () => {
+  movieCatalogUnavailable = false
+  unavailableMovieIds = []
   cy.intercept({ method: 'GET', pathname: '/api/movies/genres' }, {
     statusCode: 200,
     body: { genres: ['Drama', 'Mystery', 'Documentary'] },
@@ -147,6 +152,10 @@ Given('the movie catalog is available', () => {
     pathname: /^\/api\/movies\/(?!genres$)[^/]+$/,
   }, (request) => {
     const id = request.url.split('/').pop()?.split('?')[0] ?? ''
+    if (unavailableMovieIds.includes(id)) {
+      request.reply({ statusCode: 404, body: { error: 'Movie not found.' } })
+      return
+    }
     const movie = catalogMovies.find((entry) => entry._id === id) ?? catalogMovies[0]
     request.reply({
       statusCode: 200,
@@ -158,6 +167,13 @@ Given('the movie catalog is available', () => {
     })
   }).as('getMovie')
   cy.intercept({ method: 'GET', pathname: '/api/movies' }, (request) => {
+    if (movieCatalogUnavailable) {
+      request.reply({
+        statusCode: 503,
+        body: { error: 'Catalog temporarily unavailable.' },
+      })
+      return
+    }
     request.reply({ statusCode: 200, body: getCatalogResponse(request.query) })
   }).as('getMovies')
   cy.intercept({ method: 'GET', pathname: '/api/comments' }, {
@@ -177,6 +193,31 @@ Given('the movie catalog is available', () => {
       },
     },
   }).as('getComments')
+})
+
+Given('the movie catalog fails until retried', () => {
+  movieCatalogUnavailable = true
+})
+
+When('movie searches can respond out of order', () => {
+  cy.intercept({ method: 'GET', pathname: '/api/movies' }, (request) => {
+    const search = queryValue(request.query, 'search')
+    if (search === 'Quiet') {
+      request.alias = 'slowMovieSearch'
+      request.reply({
+        statusCode: 200,
+        body: getCatalogResponse(request.query),
+        delay: 1000,
+      })
+      return
+    }
+    if (search === 'Orchard') {
+      request.alias = 'fastMovieSearch'
+      request.reply({ statusCode: 200, body: getCatalogResponse(request.query) })
+      return
+    }
+    request.reply({ statusCode: 200, body: getCatalogResponse(request.query) })
+  }).as('orderedMovieSearches')
 })
 
 Given('the account API is available', () => {
@@ -229,10 +270,34 @@ Given('the guest watchlist is preloaded with 31 movies', () => {
   watchlistForNextVisit = Array.from({ length: 31 }, (_, index) => `watchlist-${index}`)
 })
 
+Given('the guest watchlist has malformed stored JSON', () => {
+  rawWatchlistForNextVisit = '{not valid JSON'
+})
+
+Given('my guest watchlist includes a removed movie', () => {
+  watchlistForNextVisit = ['movie-quiet-between', 'removed-movie']
+  unavailableMovieIds = ['removed-movie']
+})
+
+Given('comment creation expires the session', () => {
+  cy.intercept('POST', '/api/comments', {
+    statusCode: 401,
+    body: { error: 'Invalid token.' },
+  }).as('expiredComment')
+})
+
 When('I visit the movie discovery page', () => {
   const savedMovies = watchlistForNextVisit
   watchlistForNextVisit = null
-  if (savedMovies) {
+  const rawSavedMovies = rawWatchlistForNextVisit
+  rawWatchlistForNextVisit = null
+  if (rawSavedMovies !== null) {
+    cy.visit('/', {
+      onBeforeLoad(window) {
+        window.localStorage.setItem('mosaic.watchlist.v1.guest', rawSavedMovies)
+      },
+    })
+  } else if (savedMovies) {
     cy.visit('/', {
       onBeforeLoad(window) {
         window.localStorage.setItem('mosaic.watchlist.v1.guest', JSON.stringify(savedMovies))
@@ -246,6 +311,20 @@ When('I visit the movie discovery page', () => {
 
 When('I search for {string}', (searchTerm: string) => {
   cy.get('[aria-label="Search movies"]').type(searchTerm)
+  cy.wait('@getMovies')
+})
+
+When('I search for {string} then quickly for {string}', (firstSearch: string, secondSearch: string) => {
+  cy.get('[aria-label="Search movies"]').type(firstSearch)
+  cy.wait(350)
+  cy.get('[aria-label="Search movies"]').clear().type(secondSearch)
+  cy.wait('@fastMovieSearch')
+  cy.wait('@slowMovieSearch')
+})
+
+When('I retry loading the movie catalog', () => {
+  movieCatalogUnavailable = false
+  cy.contains('button', 'Try again').click()
   cy.wait('@getMovies')
 })
 
@@ -295,6 +374,12 @@ When('I sort films by {string} in {string} order', (sort: string, order: string)
 
 When('I open movie details for {string}', (title: string) => {
   cy.get('.movie-card').contains('.movie-title', title).click()
+})
+
+When('I submit the comment {string}', (text: string) => {
+  cy.get('[aria-label="Your comment"]').type(text)
+  cy.contains('button', 'Post comment').click()
+  cy.wait('@expiredComment')
 })
 
 When('I search comments by user {string}', (author: string) => {
@@ -435,6 +520,22 @@ Then('I should not see the movie {string}', (title: string) => {
   cy.contains('.movie-card .movie-title', title).should('not.exist')
 })
 
+Then('the catalog should show its no-results message', () => {
+  cy.get('.empty-state strong').should('have.text', 'No films found')
+})
+
+Then('the catalog should show its connection error', () => {
+  cy.get('.empty-state strong').should('have.text', 'Could not load films')
+  cy.get('.empty-state span').should('contain.text', 'Request failed (503).')
+  cy.contains('button', 'Try again').should('be.visible')
+})
+
+Then('the catalog connection error should be cleared', () => {
+  cy.get('.connection-status')
+    .should('not.have.class', 'is-error')
+    .and('contain.text', 'Connected to your collection')
+})
+
 Then('the movie request should include search {string}', (search: string) => {
   cy.get('@getMovies.all').should((requests) => {
     expect(requests[requests.length - 1].request.query.search).to.equal(search)
@@ -517,6 +618,10 @@ Then('no advanced movie request should be sent', () => {
   })
 })
 
+Then('I should see the range validation error {string}', (error: string) => {
+  cy.get('[role="alert"]').should('have.text', error)
+})
+
 Then('my watchlist should be empty', () => {
   cy.contains('strong', 'Your watchlist is empty').should('be.visible')
 })
@@ -542,6 +647,40 @@ Then('the guest and both account watchlists should remain separate', () => {
 
 Then('I should see watchlist page {string}', (page: string) => {
   cy.contains(`Page ${page}`).should('be.visible')
+})
+
+Then('previous watchlist navigation should be disabled', () => {
+  cy.get('.pagination-controls').contains('button', 'Previous').should('be.disabled')
+})
+
+Then('next watchlist navigation should be disabled', () => {
+  cy.get('.pagination-controls').contains('button', 'Next').should('be.disabled')
+})
+
+Then('malformed watchlist storage should be replaced with an empty list', () => {
+  cy.window().then(({ localStorage }) => {
+    expect(JSON.parse(localStorage.getItem('mosaic.watchlist.v1.guest') ?? 'null'))
+      .to.deep.equal([])
+  })
+})
+
+Then('the watchlist should report the unavailable saved movie', () => {
+  cy.get('.empty-state strong').should('have.text', 'Could not load films')
+  cy.get('.empty-state span').should('contain.text', 'Request failed (404).')
+  cy.contains('button', 'Try again').should('be.visible')
+})
+
+Then('I should be asked to sign in again', () => {
+  cy.get('button[aria-label="Open login menu"]').should('be.visible')
+  cy.get('.account-dropdown [role="alert"]')
+    .should('contain.text', 'Your session has expired or is no longer valid.')
+  cy.get('.detail-dialog').should('not.exist')
+})
+
+Then('the expired session should be cleared from storage', () => {
+  cy.window().then(({ localStorage }) => {
+    expect(localStorage.getItem('mosaic.auth.v1')).to.equal(null)
+  })
 })
 
 Then('I should be returned to the login form with a success message', () => {

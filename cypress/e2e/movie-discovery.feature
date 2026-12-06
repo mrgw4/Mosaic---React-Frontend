@@ -8,6 +8,32 @@ Feature: Movie discovery and account access
     And I should not see the movie "After the Orchard"
     And the movie request should include search "Quiet Between"
 
+  Scenario: Recover from a search with no matching movies
+    Given the movie catalog is available
+    When I visit the movie discovery page
+    And I search for "No matching film"
+    Then the catalog should show its no-results message
+    When I clear the movie search
+    Then I should see the movie "The Quiet Between"
+    And I should see the movie "After the Orchard"
+
+  Scenario: Retry a failed movie catalog request
+    Given the movie catalog is available
+    And the movie catalog fails until retried
+    When I visit the movie discovery page
+    Then the catalog should show its connection error
+    When I retry loading the movie catalog
+    Then I should see the movie "The Quiet Between"
+    And the catalog connection error should be cleared
+
+  Scenario: Keep the newest search results when responses arrive out of order
+    Given the movie catalog is available
+    When I visit the movie discovery page
+    And movie searches can respond out of order
+    And I search for "Quiet" then quickly for "Orchard"
+    Then I should see the movie "After the Orchard"
+    And I should not see the movie "The Quiet Between"
+
   Scenario: Filter the catalog by multiple genres
     Given the movie catalog is available
     When I visit the movie discovery page
@@ -93,6 +119,24 @@ Feature: Movie discovery and account access
     Then I should see the year range validation error
     And no advanced movie request should be sent
 
+  Scenario Outline: Reject an inverted advanced-search numeric range
+    Given the movie catalog is available
+    When I visit the movie discovery page
+    And I open advanced search
+    And I set the advanced search field "<minimumField>" to "<minimum>"
+    And I set the advanced search field "<maximumField>" to "<maximum>"
+    And I note the current movie request count
+    And I apply advanced filters
+    Then I should see the range validation error "<error>"
+    And no advanced movie request should be sent
+    Examples:
+      | minimumField                            | minimum | maximumField                            | maximum | error                                                                           |
+      | Minimum runtime                         | 120     | Maximum runtime                         | 100     | Minimum runtime must be no greater than maximum runtime.                        |
+      | Minimum IMDb rating                     | 9       | Maximum IMDb rating                     | 8       | Minimum IMDb rating must be no greater than maximum rating.                     |
+      | Minimum Metacritic score                | 90      | Maximum Metacritic score                | 80      | Minimum Metacritic score must be no greater than maximum score.                 |
+      | Minimum Rotten Tomatoes audience score  | 90      | Maximum Rotten Tomatoes audience score  | 80      | Minimum Rotten Tomatoes audience score must be no greater than maximum score.   |
+      | Minimum Rotten Tomatoes audience rating | 4       | Maximum Rotten Tomatoes audience rating | 3       | Minimum Rotten Tomatoes audience rating must be no greater than maximum rating.  |
+
   Scenario: Keep guest and signed-in watchlists separate
     Given the movie catalog is available
     And the account API is available
@@ -160,10 +204,27 @@ Feature: Movie discovery and account access
     And I open the watchlist
     Then I should see the movie "Film watchlist-0"
     And I should see watchlist page "1 of 2"
+    And previous watchlist navigation should be disabled
     And I should not see the movie "Film watchlist-30"
     When I go to the next watchlist page
     Then I should see the movie "Film watchlist-30"
     And I should see watchlist page "2 of 2"
+    And next watchlist navigation should be disabled
+
+  Scenario: Recover from malformed guest watchlist storage
+    Given the movie catalog is available
+    And the guest watchlist has malformed stored JSON
+    When I visit the movie discovery page
+    And I open the watchlist
+    Then my watchlist should be empty
+    And malformed watchlist storage should be replaced with an empty list
+
+  Scenario: Show an error when a saved movie is no longer available
+    Given the movie catalog is available
+    And my guest watchlist includes a removed movie
+    When I visit the movie discovery page
+    And I open the watchlist
+    Then the watchlist should report the unavailable saved movie
 
   Scenario: Filter and sort saved films in the watchlist
     Given the movie catalog is available
@@ -217,3 +278,15 @@ Feature: Movie discovery and account access
     And I open the login menu
     And I log in with invalid credentials
     Then I should see the credential error above the email field
+
+  Scenario: Clear an expired session after a comment request is rejected
+    Given the movie catalog is available
+    And the account API is available
+    And comment creation expires the session
+    When I visit the movie discovery page
+    And I open the login menu
+    And I log in with the registered credentials
+    And I open movie details for "The Quiet Between"
+    And I submit the comment "A thought after my session expired."
+    Then I should be asked to sign in again
+    And the expired session should be cleared from storage
